@@ -3,6 +3,7 @@
 Date: 2026-11-11
 
 Status: Accepted by the owner on 2026-11-11. Decisions grilled with the owner on [#78](https://github.com/plocher/kicad-primitives/issues/78) on 2026-11-11, and reviewed on [PR #87](https://github.com/plocher/kicad-primitives/pull/87).
+Amended by the owner on 2026-12-07: level-1 Schematic.save() writes every sheet file, as KiCad does; ADR 0011 D3 no longer stays (see D4).
 
 Related: [ADR 0008](0008-artifact-objects-and-explicit-persistence.md), [ADR 0009](0009-primitives-not-an-executive.md), [ADR 0011](0011-schematic-document-model-save-and-revert.md), [ADR 0012](0012-future-mcp-tool-surface.md), [#79](https://github.com/plocher/kicad-primitives/issues/79) (sheet model and per-instance data).
 
@@ -197,7 +198,7 @@ A file kind with no loader gets a placeholder. The placeholder raises an explici
 - **Libraries are reached through the model.** By nickname, a library loads on first use. Listing nicknames loads no library. By path, a library joins the same collection, marked as not in a table. The table file does not change.
 - **Adding a library to a table** is `table.add(lib, nickname)` on an explicit table. The URI takes the form that fits that table. Like KiCad, the nickname defaults to the file stem.
 - **The project lock.** `open` takes the locks that KiCad takes for a project session. `close` releases them. This uses the level-0 lock block.
-- **Project save** writes the files that changed, children before parents. The ADR 0011 D3 deviation from KiCad stays.
+- **Project save** writes every sheet file, children before parents, as KiCad does (owner, 2026-12-07; replaces ADR 0011 D3).
 - **Settings are plain data** read from the configuration, such as `auto_backup`.
 - **Netlist, ERC, and SVG** stay with KiCad for now. A netlist made from the model is a future aim, because the model already holds the data. ERC and DRC stay with KiCad. ADR 0012 section 9 governs each move.
 
@@ -308,7 +309,8 @@ The owner accepts this cost. The other ADR 0009 write promises stay: no partial 
   - Amends: "peer lock is a query, not a write guard". The queries stay, and no write consults a lock. The package can now take and release a lock.
   - Replaces: the `on_close` choice of `FootprintLibrary`.
 - **ADR 0011.**
-  - Keeps: the nouns of D1, the project reference of D2, the write set of D3, `backup()` of D7, `save_as()` of D8, and the netlist equality of D9.
+  - Keeps: the nouns of D1, the project reference of D2, `backup()` of D7, `save_as()` of D8, and the netlist equality of D9.
+  - Replaces: D3, the write set (owner, 2026-12-07).
   - Replaces: the conflict class and the retry of D4, which move to level 2.
   - Replaces: D5, `on_close`, and who ends things.
   - Replaces: the `discard()` half of D6. Revert is deferred. The fingerprint stays as the record for the "changed on disk" check.

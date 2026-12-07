@@ -131,8 +131,8 @@ class SheetSaveResult:
 class SchematicSaveError(SchematicError):
     """``Schematic.save()`` or ``validate()`` did not pass every sheet file.
 
-    ``results`` lists each sheet file in the write set, children before
-    parents, with the reason. Written files are saved; all others keep their
+    ``results`` lists each sheet file that save tried (or validate checked),
+    children before parents, with the reason. Written files are saved; all others keep their
     unsaved changes.
     """
 
@@ -807,25 +807,25 @@ class Schematic:
         _schematic_save.validate(self)
 
     def save(self) -> None:
-        """Write the sheet files that have unsaved changes or are missing on disk.
+        """Write every sheet file of the hierarchy, as KiCad does.
 
-        This deviates from KiCad on purpose (ADR 0011 D3): KiCad rewrites
-        every sheet file. Unchanged sheet files whose file exists are not
-        touched. A sheet file whose file is missing is written again, so a
-        deleted file is not lost. Child sheet files are written before their
-        parents, each with the bare :meth:`SheetFile.save`. The save runs no
+        Owner decision 2026-12-07 (ADR 0010 amendment, replacing ADR 0011
+        D3): level 1 follows KiCad and writes every sheet file, changed or
+        not. An unchanged sheet file gets the same bytes; a deleted one is
+        written again. Child sheet files are written before their parents,
+        each with the bare :meth:`SheetFile.save`. The save runs no
         :meth:`validate`, no KiCad, makes no backup, checks no lock, and does
         not compare disk files with the files that were read (ADR 0010): use
         :meth:`SheetFile.changed_on_disk` and :meth:`validate` first when
         wanted.
 
-        Every sheet file in the write set is tried. A file that fails is
-        reported and keeps its unsaved changes; the save goes on with the
-        others. Nothing is retried; a later save tries again.
+        Every sheet file is tried. A file that fails is reported and keeps
+        its unsaved changes; the save goes on with the others. Nothing is
+        retried; a later save tries again.
 
         Raises:
-            SchematicSaveError: not every sheet file in the write set was
-                written. ``results`` lists each one as written or failed.
+            SchematicSaveError: not every sheet file was written.
+                ``results`` lists each one as written or failed.
         """
         self._check_open()
         from . import _schematic_save

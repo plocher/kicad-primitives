@@ -8,7 +8,7 @@
   - Add `SymbolLibrary.backup()`: copy the library file as it is on disk now to native `Foo.bak`, replacing an existing backup; return its path.
   - `validate()` stays public and is no longer a hidden step of any save.
   - `save_as()` no longer compares the source with the fingerprint. It still refuses an existing or unsafe destination.
-  - `Schematic.save()` writes changed sheet files and sheet files missing on disk, children first, with bare saves; unchanged files that exist are not touched. Every file in the write set is tried, and `SchematicSaveError` reports each as `written` or `failed` (ADR 0011 D4 candidate B, owner on #89). The conflict class, the `"conflict"` status, the pre-write target check, the error classes, the early stop, and the retry are removed. `Project.save()` still delegates to it.
+  - `Schematic.save()` writes every sheet file, children first, with bare saves, as KiCad does (owner, 2026-12-07; ADR 0010 amendment replacing ADR 0011 D3, which wrote only changed sheet files). An unchanged sheet file gets the same bytes; a deleted one is written again. Every sheet file is tried, and `SchematicSaveError` reports each as `written` or `failed` (ADR 0011 D4 candidate B, owner on #89). The conflict class, the `"conflict"` status, the pre-write target check, the error classes, the early stop, and the retry are removed. `Project.save()` still delegates to it.
   - Remove `FileConflictError` (`kicad_primitives.symbols`) and `LibraryTableConflictError` (`kicad_primitives.tables`). `FootprintConflictError` stays for `FootprintLibrary.rename`; `SchematicConflictError` stays for `revert()` and project save-as.
   (`docs/symbol-libraries.md`, `docs/footprint-libraries.md`, `docs/tables.md`, `docs/schematics.md`, `docs/projects.md`)
 

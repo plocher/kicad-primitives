@@ -16,7 +16,7 @@ Symbol **flags** control behavior, such as DNP and exclusion from BOM or simulat
 [ADR 0011](adr/0011-schematic-document-model-save-and-revert.md) defines two layers here:
 
 - **Layer 0:** `SheetFile` is one file with the lifecycle open, read, modify, save, revert, discard, and close. `validate()` and `changed_on_disk()` are separate calls; `save()` checks nothing ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md)). It knows nothing about the hierarchy, so it cannot keep a parent sheet symbol's pins matched with its hierarchical labels.
-- **Layer 1:** `Schematic` joins the sheet files of a project. Its `save()` applies the write set and failure reporting below over the bare sheet-file saves. Its `revert()` reloads the whole hierarchy.
+- **Layer 1:** `Schematic` joins the sheet files of a project. Its `save()` writes every sheet file with the bare sheet-file saves and reports failures as below. Its `revert()` reloads the whole hierarchy.
 
 Placed symbols support localized attribute edits in memory. Embedded definitions can be replaced from a library.
 No save runs KiCad, makes a backup, checks a lock, or verifies connectivity. A client that cares compares `project.netlist()` before and after an edit ([netlist.md](netlist.md)).
@@ -163,8 +163,8 @@ These changes are not supported yet and fail before any change: `extends` inheri
 
 ```python
 sheet_file.save()        # layer 0: this file only
-schematic.save()         # layer 1: every changed sheet file
-project.save()           # every changed document the project owns
+schematic.save()         # layer 1: every sheet file, as KiCad does
+project.save()           # every document the project owns
 ```
 
 `save()` checks nothing (ADR 0010 D3). A client that wants checks calls them first:
@@ -183,13 +183,14 @@ It runs no `validate()` and does not compare the disk file with the file that wa
 A link, a multiply linked file, or a file with no write permission bits is refused with `UnsupportedSchematicOperationError` or `PermissionError`.
 `SheetFile.changed_on_disk()` returns `True` when the disk file is not the file that was read or last written; a missing file counts as changed. `save()` refreshes the fingerprint.
 
-**Layer 1.** `Schematic.save()` writes the sheet files that have unsaved changes, and the sheet files whose file is missing on disk, so a deleted file is not lost. It touches no others: an unchanged file that exists gets no rewrite and no time change.
-This is a deliberate deviation from KiCad, which rewrites every sheet file. A byte-preserving writer gains nothing from it.
+**Layer 1.** `Schematic.save()` writes every sheet file of the hierarchy, as KiCad does (owner, 2026-12-07; ADR 0010 amendment, replacing ADR 0011 D3).
+An unchanged sheet file gets the same bytes and a new modification time. A deleted sheet file is written again, so it is not lost.
+A client that wants to write only some files calls `SheetFile.save()` on those files (level 0).
 Child sheet files are written before their parents, each with the bare `SheetFile.save()`. Written files become saved; all others keep their changes.
 `Schematic.save()` runs no `validate()`, no conflict check, and no retry; ADR 0010 moves those to the client or to level 2.
-Every file in the write set is tried. A file that fails (a link, no write permission, a full disk, any other error) is reported and the save goes on with the others.
-When a file fails, `SchematicSaveError` lists each file in the write set as `written` or `failed`, with the reason.
-A later save tries again: it writes what is still unsaved or missing. `Schematic.validate()` runs the content checks on every changed sheet file without a write, and raises `SchematicSaveError` that names the failed files.
+Every sheet file is tried. A file that fails (a link, no write permission, a full disk, any other error) is reported and the save goes on with the others.
+When a file fails, `SchematicSaveError` lists each sheet file as `written` or `failed`, with the reason.
+A later save tries every file again. `Schematic.validate()` runs the content checks on every changed sheet file without a write, and raises `SchematicSaveError` that names the failed files.
 
 Only format `20260306` supports edits. Do not confuse it with symbol-library format `20251024`.
 `is_modified` is a flag that edits set (ADR 0009). An edit back to the original content leaves it set.
@@ -374,7 +375,7 @@ A nonzero exit, no SVG output, or an omitted proved sheet raises `SchematicSvgEr
 - `AmbiguousEmbeddedSymbolError`: duplicate cache containers, identities, or pin occurrences.
 - `UnsupportedSchematicOperationError`: unsupported format, identity, edit, hierarchy, or staging case; stale handles.
 - `SchematicConflictError`: on `revert()` or a project save-as, the disk file is not the file that was read, or it is missing. `save()` does not raise it.
-- `SchematicSaveError`: `Schematic.save()` or `validate()` did not pass every changed sheet file; see `results`.
+- `SchematicSaveError`: `Schematic.save()` did not write every sheet file, or `validate()` did not pass every changed sheet file; see `results`.
 - `SchematicLifecycleError`: a closed or discarded standalone sheet file.
 - `ProjectLifecycleError`: the owning project exited.
 - Library lookup and lifecycle errors propagate from `update_from_library`.
