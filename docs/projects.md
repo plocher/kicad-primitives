@@ -67,12 +67,12 @@ if project.is_modified:
 ```
 
 `project.save()` saves every changed document the project owns, without closing.
-Today that is the schematic: `project.save()` calls `Schematic.save()`, which writes each changed or missing sheet file with the bare `SheetFile.save()`.
+Today that is the schematic: `project.save()` calls `Schematic.save()`, which writes every sheet file, as KiCad does, with the bare `SheetFile.save()`. An unchanged sheet file gets the same bytes.
 It runs no `validate()` and no changed-on-disk check ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md)); call `schematic.validate()` and `SheetFile.changed_on_disk()` first when you want them.
 An artifact that was never opened is never written.
 Files that no editor changes (`.kicad_pro`, `.kicad_prl`, `.kicad_dru`, the PCB, jobsets) are never written.
 A failure raises `SchematicSaveError`. Its `results` list what saved and what did not.
-The [schematic usage page](schematics.md#save) defines the write set and failure reporting.
+The [schematic usage page](schematics.md#save) defines what save writes and how it reports failures.
 
 To check connectivity, the client compares netlists ([netlist.md](netlist.md)):
 
@@ -223,7 +223,7 @@ and [wildcards_and_files_ext.cpp:126–127](https://github.com/KiCad/kicad-sourc
 - `ProjectUnsavedError` (a `ProjectLifecycleError`): `close()` with `on_close="raise"` and unsaved changes.
 - `ProjectLifecycleError`: a closed or discarded project.
 - `ProjectBackupError` (an `OSError`): unsafe backup destination, member, or archive.
-- `SchematicSaveError`: `save()` or a `"save"` close did not write every changed sheet file.
+- `SchematicSaveError`: `save()` or a `"save"` close did not write every sheet file.
 - `ValueError`: an invalid `on_close` or `size_limit_bytes`.
 - Ordinary `OSError` subclasses apply to underlying filesystem failures.
 

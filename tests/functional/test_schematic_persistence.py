@@ -1,7 +1,7 @@
-"""Schematic.save(): the ADR 0011 D3 write set over ADR 0010 bare saves.
+"""Schematic.save(): every sheet file, as KiCad does, over ADR 0010 bare saves.
 
-Changed sheet files and sheet files missing on disk are written, children
-before parents; unchanged files that exist are not touched. The save runs no
+Every sheet file is written, as KiCad does (owner, 2026-12-07), children
+before parents. The save runs no
 validate() and no conflict check, and retries nothing. Every file in the write
 set is tried; each is reported as written or failed (owner, #89).
 """
@@ -57,11 +57,10 @@ class SchematicSaveTests(unittest.TestCase):
     def statuses(self, error: SchematicSaveError) -> dict[Path, str]:
         return {result.path: result.status for result in error.results}
 
-    def test_only_changed_files_are_written_children_first(self) -> None:
+    def test_every_sheet_file_is_written_children_first(self) -> None:
+        """Owner, 2026-12-07: like KiCad, save writes every sheet file."""
         self.assertIsInstance(self.schematic, Schematic)
         before = self.disk()
-        self.schematic.save()
-        self.assertEqual(self.disk(), before)
         self.root.symbol("R1").set_attribute("Value", "1K")
         self.b.symbol("R3").set_attribute("Value", "3K")
         order: list[Path] = []
@@ -73,8 +72,9 @@ class SchematicSaveTests(unittest.TestCase):
 
         with patch("kicad_primitives._symbol_persist.os.replace", side_effect=record):
             self.schematic.save()
-        self.assertEqual(order, [self.b_path, self.root_path])
-        self.assertEqual(self.disk()[self.a_path], before[self.a_path])
+        self.assertEqual(order, [self.a_path, self.b_path, self.root_path])
+        # The unchanged sheet file gets the same bytes.
+        self.assertEqual(self.disk()[self.a_path][0], before[self.a_path][0])
         self.assertFalse(self.schematic.is_modified)
 
     def test_validate_is_a_separate_call_that_save_does_not_run(self) -> None:
@@ -267,15 +267,13 @@ class SchematicSaveTests(unittest.TestCase):
                 project.discard()
 
     def test_a_missing_unchanged_sheet_file_is_written_again(self) -> None:
-        """Owner, #89: the write set includes sheet files missing on disk."""
         before = self.disk()
         self.b_path.unlink()
         self.assertFalse(self.schematic.is_modified)
         self.schematic.save()
-        self.assertEqual(self.b_path.read_bytes(), before[self.b_path][0])
         after = self.disk()
-        for path in (self.root_path, self.a_path):
-            self.assertEqual(after[path], before[path])  # unchanged: not touched
+        for path in (self.root_path, self.a_path, self.b_path):
+            self.assertEqual(after[path][0], before[path][0])
 
     def test_saved_file_mode_is_kept(self) -> None:
         self.root_path.chmod(0o640)

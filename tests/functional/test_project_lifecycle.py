@@ -60,30 +60,36 @@ class ProjectLifecycleTests(ProjectCase):
         before = self.snapshot()
         project = Project.open(self.pro)
         project.schematic().files[0].symbol("R1").attribute("Value")
-        project.save()
         project.close()
         self.assertTrue(project.is_closed)
         self.assertEqual(self.snapshot(), before)
 
-    def test_save_writes_changed_sheet_files_only_and_nothing_else(self) -> None:
+    def test_clean_save_writes_the_same_bytes(self) -> None:
+        before = {path: data[0] for path, data in self.snapshot().items()}
+        project = Project.open(self.pro)
+        project.schematic()
+        project.save()  # Like KiCad: every sheet file is written.
+        self.assertEqual(
+            {path: data[0] for path, data in self.snapshot().items()}, before
+        )
+
+    def test_save_writes_every_sheet_file_and_nothing_else(self) -> None:
         project, child = self.hierarchy()
         (self.root / "~board.kicad_pro.lck").write_bytes(b"peer lock")
+        pro_before = (self.pro.read_bytes(), self.pro.stat().st_ino)
         root_file, _child_file = project.schematic().files
-        child_before = (
-            child.read_bytes(),
-            child.stat().st_ino,
-            child.stat().st_mtime_ns,
-        )
+        child_before = child.read_bytes()
+        child_inode = child.stat().st_ino
         root_file.symbol("R1").set_attribute("Value", "22K")
         with patch(
             "subprocess.run", side_effect=AssertionError("save executed a command")
         ):
             project.save()
         self.assertIn(b'"22K"', self.sch.read_bytes())
-        self.assertEqual(
-            (child.read_bytes(), child.stat().st_ino, child.stat().st_mtime_ns),
-            child_before,
-        )
+        # An unchanged sheet file is written too, with the same bytes.
+        self.assertEqual(child.read_bytes(), child_before)
+        self.assertNotEqual(child.stat().st_ino, child_inode)
+        self.assertEqual((self.pro.read_bytes(), self.pro.stat().st_ino), pro_before)
         self.assertFalse(project.is_modified)
         self.assertFalse((self.root / "board-backups").exists())
         self.assertEqual(
