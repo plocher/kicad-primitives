@@ -1,10 +1,9 @@
 """Schematic.save(): the ADR 0011 D3 write set over ADR 0010 bare saves.
 
-Only changed sheet files are written, children before parents. The save runs
-no validate() and no conflict check, and retries nothing. Target problems
-found before any write stop the save with nothing written. A permission or
-short-lived error during a write marks that file failed and the save goes on.
-Lasting errors stop the save at once.
+Changed sheet files and sheet files missing on disk are written, children
+before parents; unchanged files that exist are not touched. The save runs no
+validate() and no conflict check, and retries nothing. Every file in the write
+set is tried; each is reported as written or failed (owner, #89).
 """
 
 import errno
@@ -99,34 +98,51 @@ class SchematicSaveTests(unittest.TestCase):
         self.assertEqual(self.b_path.read_bytes(), old)
         self.assertFalse(project.is_modified)
 
-    def test_unwritable_targets_found_before_any_write_write_nothing(self) -> None:
+    def test_unwritable_target_fails_alone_and_the_others_are_written(self) -> None:
         cases = {
-            "read-only file": lambda: self.a_path.chmod(0o444),
-            "read-only directory": lambda: self.a_path.parent.chmod(0o555),
-            "hard link": lambda: os.link(self.a_path, self.directory / "alias.sch"),
+            "read-only file": (
+                lambda: self.a_path.chmod(0o444),
+                lambda: self.a_path.chmod(0o644),
+            ),
+            "read-only directory": (
+                lambda: self.a_path.parent.chmod(0o555),
+                lambda: self.a_path.parent.chmod(0o755),
+            ),
+            "hard link": (
+                lambda: os.link(self.a_path, self.directory / "alias.sch"),
+                lambda: (self.directory / "alias.sch").unlink(),
+            ),
         }
-        undo = {
-            "read-only file": lambda: self.a_path.chmod(0o644),
-            "read-only directory": lambda: self.a_path.parent.chmod(0o755),
-            "hard link": lambda: (self.directory / "alias.sch").unlink(),
-        }
-        self.edit_all()
-        for name, apply in cases.items():
+        for name, (apply, undo) in cases.items():
             with self.subTest(name=name):
+                project = Project.open(self.directory)
+                root, a, b = project.schematic().files
+                for sheet, ref in ((root, "R1"), (a, "R2"), (b, "R3")):
+                    sheet.symbol(ref).set_attribute("Value", name)
+                a_before = self.a_path.read_bytes()
                 apply()
                 try:
-                    before = self.disk()
                     with self.assertRaises(SchematicSaveError) as caught:
-                        self.schematic.save()
+                        project.save()
+                    # sub/ holds a and b, so a read-only directory blocks both.
+                    b_status = "failed" if name == "read-only directory" else "written"
                     self.assertEqual(
-                        self.statuses(caught.exception)[self.a_path], "failed"
+                        self.statuses(caught.exception),
+                        {
+                            self.a_path: "failed",
+                            self.b_path: b_status,
+                            self.root_path: "written",
+                        },
                     )
-                    self.assertEqual(self.disk(), before)
-                    self.assertTrue(all(f.is_modified for f in self.schematic.files))
+                    self.assertEqual(self.a_path.read_bytes(), a_before)
+                    self.assertTrue(a.is_modified)
+                    self.assertEqual(b.is_modified, b_status == "failed")
+                    self.assertFalse(root.is_modified)
                 finally:
-                    undo[name]()
-        self.schematic.save()
-        self.assertFalse(self.schematic.is_modified)
+                    undo()
+                project.save()  # A later save writes what is still unsaved.
+                self.assertFalse(project.is_modified)
+                project.discard()
 
     def test_symlinked_sheet_file_is_not_dereferenced(self) -> None:
         target = self.directory / "target.kicad_sch"
@@ -212,7 +228,9 @@ class SchematicSaveTests(unittest.TestCase):
         self.assertEqual(self.statuses(caught.exception)[self.a_path], "failed")
         self.assertEqual(self.statuses(caught.exception)[self.root_path], "written")
 
-    def test_lasting_or_unknown_error_stops_the_save_at_once(self) -> None:
+    def test_lasting_or_unknown_error_fails_that_file_and_the_save_goes_on(
+        self,
+    ) -> None:
         real_replace = os.replace
         for error in (OSError(errno.ENOSPC, "disk full"), OSError("unknown")):
             with self.subTest(error=error):
@@ -220,7 +238,7 @@ class SchematicSaveTests(unittest.TestCase):
                 root, a, b = project.schematic().files
                 for sheet, ref in ((root, "R1"), (a, "R2"), (b, "R3")):
                     sheet.symbol(ref).set_attribute("Value", f"{id(error)}")
-                before = self.disk()
+                a_before = self.a_path.read_bytes()
 
                 def fail_a(source: Path, target: Path, error: OSError = error) -> None:
                     if Path(target) == self.a_path:
@@ -235,18 +253,29 @@ class SchematicSaveTests(unittest.TestCase):
                     self.assertRaises(SchematicSaveError) as caught,
                 ):
                     project.save()
-                # Write order is a, b, root: the failure on a stops b and root.
                 self.assertEqual(
                     self.statuses(caught.exception),
                     {
                         self.a_path: "failed",
-                        self.b_path: "unsaved",
-                        self.root_path: "unsaved",
+                        self.b_path: "written",
+                        self.root_path: "written",
                     },
                 )
-                self.assertEqual(self.disk(), before)
-                self.assertTrue(all(f.is_modified for f in (root, a, b)))
+                self.assertEqual(self.a_path.read_bytes(), a_before)
+                self.assertTrue(a.is_modified)
+                self.assertFalse(b.is_modified or root.is_modified)
                 project.discard()
+
+    def test_a_missing_unchanged_sheet_file_is_written_again(self) -> None:
+        """Owner, #89: the write set includes sheet files missing on disk."""
+        before = self.disk()
+        self.b_path.unlink()
+        self.assertFalse(self.schematic.is_modified)
+        self.schematic.save()
+        self.assertEqual(self.b_path.read_bytes(), before[self.b_path][0])
+        after = self.disk()
+        for path in (self.root_path, self.a_path):
+            self.assertEqual(after[path], before[path])  # unchanged: not touched
 
     def test_saved_file_mode_is_kept(self) -> None:
         self.root_path.chmod(0o640)

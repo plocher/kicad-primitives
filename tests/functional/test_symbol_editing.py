@@ -58,17 +58,15 @@ class AttributeEditTests(unittest.TestCase):
             "third",
         )
 
-    def test_equal_value_is_a_lexical_and_filesystem_no_op(self) -> None:
+    def test_equal_value_is_a_lexical_no_op_and_save_keeps_the_bytes(self) -> None:
         original = b'(kicad_symbol_lib (version 20251024) (symbol "A" (property "Note" "a\\q")))'
         self.path.write_bytes(original)
-        before = self.path.stat()
         library = SymbolLibrary.open(self.path)
         library.symbol("A").set_attribute("Note", "aq")
+        self.assertFalse(library.is_modified)
         library.save()
         self.assertEqual(library.to_bytes(), original)
         self.assertEqual(self.path.read_bytes(), original)
-        self.assertEqual(self.path.stat().st_ino, before.st_ino)
-        self.assertEqual(self.path.stat().st_mtime_ns, before.st_mtime_ns)
 
     def test_declared_child_upsert_never_changes_parent(self) -> None:
         original = b"""(kicad_symbol_lib (version 20251024)

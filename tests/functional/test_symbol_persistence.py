@@ -24,7 +24,7 @@ class PersistenceTests(unittest.TestCase):
         self.library = SymbolLibrary.open(self.path)
 
     def test_bare_save_writes_over_an_external_change(self) -> None:
-        """ADR 0010 D3: save checks nothing; a clean model writes nothing."""
+        """ADR 0010 D3: save checks nothing and always writes the model."""
         self.library.discard()
         for edit in (False, True):
             with self.subTest(edit=edit):
@@ -35,7 +35,7 @@ class PersistenceTests(unittest.TestCase):
                 foreign = ORIGINAL.replace(b'"old"', b'"someone else"')
                 self.path.write_bytes(foreign)
                 library.save()
-                expected = ORIGINAL.replace(b'"old"', b'"mine"') if edit else foreign
+                expected = ORIGINAL.replace(b'"old"', b'"mine"') if edit else ORIGINAL
                 self.assertEqual(self.path.read_bytes(), expected)
                 self.assertFalse(self.path.with_suffix(".bak").exists())
                 library.discard()
@@ -137,13 +137,17 @@ class PersistenceTests(unittest.TestCase):
     def test_deleted_file_is_written_again_with_its_old_mode(self) -> None:
         self.path.chmod(0o640)
         self.library.discard()
-        library = SymbolLibrary.open(self.path)
-        library.symbol("A").set_attribute("Note", "new")
-        self.path.unlink()
-        library.save()
-        self.assertEqual(self.path.read_bytes(), ORIGINAL.replace(b'"old"', b'"new"'))
-        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640)
-        library.discard()
+        for edit in (False, True):
+            with self.subTest(edit=edit):
+                library = SymbolLibrary.open(self.path)
+                if edit:
+                    library.symbol("A").set_attribute("Note", "new")
+                expected = library.to_bytes()
+                self.path.unlink()
+                library.save()  # An unchanged model is not lost either.
+                self.assertEqual(self.path.read_bytes(), expected)
+                self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640)
+                library.discard()
 
     def test_links_are_readable_but_not_replaced(self) -> None:
         self.library.discard()

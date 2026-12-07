@@ -177,24 +177,19 @@ if changed:
 schematic.save()
 ```
 
-**Layer 0.** `SheetFile.save()` writes only that file when it has unsaved changes. A clean save writes nothing.
+**Layer 0.** `SheetFile.save()` writes only that file. Every call writes `to_bytes()`, also when the file has no edits; then the bytes are the same.
 It replaces the whole file atomically and keeps its permission bits.
-It runs no `validate()` and does not compare the disk file with the file that was read, so a change that another writer made after the read is replaced. A deleted file is written again with its old permission mode.
+It runs no `validate()` and does not compare the disk file with the file that was read, so a change that another writer made after the read is replaced. A deleted file is written again with its old permission mode, so an unchanged model is not lost.
 A link, a multiply linked file, or a file with no write permission bits is refused with `UnsupportedSchematicOperationError` or `PermissionError`.
 `SheetFile.changed_on_disk()` returns `True` when the disk file is not the file that was read or last written; a missing file counts as changed. `save()` refreshes the fingerprint.
 
-**Layer 1.** `Schematic.save()` writes only the sheet files that have unsaved changes and touches no others: no rewrite, no time change.
+**Layer 1.** `Schematic.save()` writes the sheet files that have unsaved changes, and the sheet files whose file is missing on disk, so a deleted file is not lost. It touches no others: an unchanged file that exists gets no rewrite and no time change.
 This is a deliberate deviation from KiCad, which rewrites every sheet file. A byte-preserving writer gains nothing from it.
 Child sheet files are written before their parents, each with the bare `SheetFile.save()`. Written files become saved; all others keep their changes.
-`Schematic.save()` runs no `validate()`, no conflict check, and no retry; ADR 0010 moves those to the client or to level 2. The failure reporting:
-
-- A file that is not a regular, unlinked, writable file, or a directory that is not writable, found before any write: nothing is written.
-- A permission error during a write: that file is reported as failed; the save goes on.
-- A short-lived system error (interrupted, busy, timed out) during a write: that file is reported as failed; the save goes on. Nothing is retried.
-- A lasting or unknown system error (disk full, read-only volume, I/O error): the save stops at once.
-
-When not every changed file is written, `SchematicSaveError` lists each changed file as `written`, `failed`, or `unsaved`, with the reason.
-A later save writes only what is still unsaved. `Schematic.validate()` runs the content checks on every changed sheet file without a write, and raises `SchematicSaveError` that names the failed files.
+`Schematic.save()` runs no `validate()`, no conflict check, and no retry; ADR 0010 moves those to the client or to level 2.
+Every file in the write set is tried. A file that fails (a link, no write permission, a full disk, any other error) is reported and the save goes on with the others.
+When a file fails, `SchematicSaveError` lists each file in the write set as `written` or `failed`, with the reason.
+A later save tries again: it writes what is still unsaved or missing. `Schematic.validate()` runs the content checks on every changed sheet file without a write, and raises `SchematicSaveError` that names the failed files.
 
 Only format `20260306` supports edits. Do not confuse it with symbol-library format `20251024`.
 `is_modified` is a flag that edits set (ADR 0009). An edit back to the original content leaves it set.
