@@ -7,14 +7,14 @@ A `.pretty` library is a directory of independent `.kicad_mod` files, not one fi
 The model follows KiCad's footprint library editor: a cached table of contents on one side, one live object per opened footprint, edit marks, and a close decision chosen at open.
 
 `kicad_primitives.footprints.FootprintLibrary` is the directory.
-`kicad_primitives.footprints.Footprint` is one file with the full lifecycle: open, read, modify, validate, write, close.
+`kicad_primitives.footprints.Footprint` is one file: open, read, modify, and a bare `save()`. `validate()` and `changed_on_disk()` are separate calls ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md)).
 Every public operation does one job. Nothing here runs KiCad, verifies connectivity, archives, or checks peer locks.
 The package remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** open by registered nickname or path; cached `summaries` with explicit `refresh()`; per-file `failures`; live `footprint(name)`; immutable `Pad` values; `pad_count`, `unique_pad_count`, and `matches_filters`; attribute set, add, and delete; `validate()`; `save(overwrite=False)`, `save_as(path, overwrite=False)`, `discard()`, `close()`, and `with`; immediate `create`, `copy`, `copy_from`, `delete`, and `rename`; library `on_close` of `save`, `discard`, or `raise`.
-- **Defined, explicit failure:** edits, `validate()`, and writes on any format other than `20260206`; future formats on read; a file that changed or disappeared since it was read, unless `save(overwrite=True)`; links and read-only files on same-location save; ambiguous attribute identity; invalid names.
+- **Supported:** open by registered nickname or path; cached `summaries` with explicit `refresh()`; per-file `failures`; live `footprint(name)`; immutable `Pad` values; `pad_count`, `unique_pad_count`, and `matches_filters`; attribute set, add, and delete; `validate()`; `changed_on_disk()`; bare `save()`; `save_as(path, overwrite=False)`, `discard()`, `close()`, and `with`; immediate `create`, `copy`, `copy_from`, `delete`, and `rename`; library `on_close` of `save`, `discard`, or `raise`.
+- **Defined, explicit failure:** edits, `validate()`, and writes on any format other than `20260206`; future formats on read; links and read-only files on same-location save; `rename` of an open footprint whose file changed on disk; ambiguous attribute identity; invalid names.
 - **Deferred past 1.0:** pad, graphics, 3D-model, and geometry editing; fuzzy search scoring; lineage comparison (consumer logic or [#34](https://github.com/plocher/kicad-primitives/issues/34)); SVG export of footprints through this surface.
 
 ## Open
@@ -88,26 +88,25 @@ footprint.add_attribute("MPN", "RC0603FR-0710KL")   # create only; hidden, on F.
 footprint.delete_attribute("MPN")
 assert footprint.is_modified and library.is_modified
 preview = footprint.to_bytes()      # No disk write.
-footprint.validate()                # Format, re-parse, encodability, destination. No KiCad.
-footprint.save()                    # One file. Conflicts raise.
-footprint.save(overwrite=True)      # The explicit way through a conflict.
+footprint.validate()                # Optional: format, re-parse, encodability, destination. No KiCad.
+footprint.changed_on_disk()         # Optional: True when the file changed since it was read.
+footprint.save()                    # One file. Checks nothing.
 footprint.save_as("/path/to/Other.pretty/R_0603.kicad_mod")
 footprint.close()                   # Saves first only when modified.
 ```
 
 Edits replace only the nodes they mean to. A changed value replaces its value atom; an inserted attribute follows the last attribute in the file's indent style with `(at 0 0 0)`, `(layer "F.Fab")`, `(hide yes)`, and a default font; a deleted attribute takes only its node and leading separator. Everything else round-trips byte for byte.
-`is_modified` is a flag: a real change sets it, an equal-value set leaves it alone, a successful save clears it. The footprint keeps a content fingerprint of the file it read, not a copy of the bytes.
+`is_modified` is a flag: a real change sets it, an equal-value set leaves it alone, a successful save clears it. The footprint keeps a fingerprint of the file it read or last wrote (size, stat stamp, and content hash), not a copy of the bytes. `changed_on_disk()` uses it: a stat decides first, and the file is hashed only when the size is equal and the stamp differs. A missing file counts as changed.
 
-`validate()` raises `UnsupportedOperationError` for a format other than `20260206` or a destination that is a link or multiply linked file, `InvalidFootprintError` when the pending source does not parse back as one footprint, `UnicodeEncodeError` for unencodable content, `PermissionError` for a destination or directory without write permission, and other `OSError` subclasses for a missing or symlinked destination directory. Whatever `validate()` passes, `save()` refuses only on content conflict. It writes nothing, so a client dry run is validate without save.
+`validate()` raises `UnsupportedOperationError` for a format other than `20260206` or a destination that is a link or multiply linked file, `InvalidFootprintError` when the pending source does not parse back as one footprint, `UnicodeEncodeError` for unencodable content, `PermissionError` for a destination or directory without write permission, and other `OSError` subclasses for a missing or symlinked destination directory. `validate()` writes nothing, so a client dry run is validate without save. `save()` does not call it.
 
-`save()` runs `validate()` and then keeps the ADR 0009 write promises:
-- **No silent overwrite.** The file on disk must be the file this footprint read or last wrote; otherwise `FootprintConflictError` names the file and the edits stay in memory. `save(overwrite=True)` writes anyway, and also recreates a deleted file.
+`save()` writes the file and checks nothing (ADR 0010 D3). A clean footprint writes nothing. A changed footprint replaces the whole file: it runs no `validate()` and does not compare the disk file with the file that was read, so a change that another writer made after the read is replaced. A deleted file is written again with its old permission mode. Call `changed_on_disk()` and `validate()` first when you want that protection. The write promises that stay:
 - **No partial file.** The write is a same-directory temporary file renamed into place; a failed write leaves the original untouched.
 - **No stray KiCad files.** The temporary name is a dotfile with a `.tmp` suffix.
 - **No backup.** KiCad writes no backup when it saves a footprint, and neither does this.
 Links and files without write permission are refused, not bypassed; fork them with `save_as`.
 
-`save_as(path, overwrite=False)` writes one new `.kicad_mod` and rebinds the footprint only after success. As KiCad's Save As does, the written content carries the new stem as its internal name, and as its Value when the Value equalled the old stem; a failed save-as leaves the pending content, name, and path as they were. The destination must not exist unless `overwrite=True`; its parent must be an existing, writable, non-symlink directory. The original file is not changed. A destination inside an open library, this one or another, joins that library under the new stem (`footprint.library` changes accordingly); a destination that is not an open library detaches the footprint (`footprint.library` becomes `None`) and the client closes it. A destination that another open footprint already owns raises `FootprintLifecycleError` before anything is written, so one file never has two live handles.
+`save_as(path, overwrite=False)` writes one new `.kicad_mod` and rebinds the footprint only after success. It runs `validate(path)` before it writes. As KiCad's Save As does, the written content carries the new stem as its internal name, and as its Value when the Value equalled the old stem; a failed save-as leaves the pending content, name, and path as they were. The destination must not exist unless `overwrite=True`; its parent must be an existing, writable, non-symlink directory. The original file is not changed. A destination inside an open library, this one or another, joins that library under the new stem (`footprint.library` changes accordingly); a destination that is not an open library detaches the footprint (`footprint.library` becomes `None`) and the client closes it. A destination that another open footprint already owns raises `FootprintLifecycleError` before anything is written, so one file never has two live handles.
 
 ### Directory operations
 
@@ -123,7 +122,7 @@ library.delete("New_Part")
 These take effect at once; they are not content edits and set no edit mark.
 `create` writes Reference `REF**`, Value equal to the name, no pads, and no graphics. KiCad 10.0.1 loads it and adds its own defaults on resave.
 `copy` and `copy_from` read the source file from disk, not an open handle's pending edits, and rewrite the internal name and a Value that equalled the source name, as KiCad's duplicate does.
-`rename` follows KiCad: write the new file with the internal name and a matching Value rewritten, then delete the old file. An open handle is rebound to the new path with the same rewrite applied to its pending content; its edit mark is unchanged. When an open handle exists and the file on disk is no longer the file it read, `rename` raises `FootprintConflictError` and writes nothing; the client reopens or saves with `overwrite=True` first. If deleting the old file fails after the new one was written, both files exist and `refresh()` lists both; nothing is lost.
+`rename` follows KiCad: write the new file with the internal name and a matching Value rewritten, then delete the old file. An open handle is rebound to the new path with the same rewrite applied to its pending content; its edit mark is unchanged. When an open handle exists and the file on disk is no longer the file it read, `rename` raises `FootprintConflictError` and writes nothing; the client saves or reopens the footprint first. If deleting the old file fails after the new one was written, both files exist and `refresh()` lists both; nothing is lost.
 `delete` removes the file; an open handle becomes stale.
 Existing destinations raise `FileExistsError`; missing sources raise `KeyError`; names with path separators, `:`, NUL, or surrounding whitespace raise `ValueError`.
 
@@ -141,7 +140,7 @@ with FootprintLibrary.open("/path/to/Lib.pretty", on_close="save") as library:
 - `discard`: drop open edits and close all.
 - `raise`: refuse while any open footprint is modified, naming them, so the client decides per footprint.
 
-`Footprint.close()` on a clean footprint writes nothing; on a modified one it runs `save()` and stays open if that fails.
+`Footprint.close()` on a clean footprint writes nothing; on a modified one it runs the bare `save()` and stays open if that fails.
 `discard()` is terminal exit without writing. Close and discard invalidate the handle; a later close is idempotent.
 Open then close never writes and never fails. Mutations, discard, and finalizers never write.
 
@@ -159,7 +158,7 @@ Exported from `kicad_primitives.footprints`:
 - `InvalidFootprintError`: invalid syntax or required structure.
 - `UnsupportedOperationError`: read-only or future format, duplicate `add_attribute` identity, or an unsafe same-location target (link, multiply linked file).
 - `AmbiguousFootprintAttributeError`: repeated attribute identity on an edit or lookup.
-- `FootprintConflictError`: the file changed or disappeared since it was read or written, on `save()` or on `rename` of an open footprint.
+- `FootprintConflictError`: on `rename` of an open footprint, the file changed since it was read or written. `save()` does not raise it.
 - `FootprintLifecycleError`: closed, discarded, or deleted footprint or library; `on_close="raise"` with modified footprints; a `save_as` destination that another open footprint owns.
 - `FootprintLibraryError`: shared base for the footprint errors.
 

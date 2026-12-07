@@ -5,6 +5,7 @@
 [ADR 0008](adr/0008-artifact-objects-and-explicit-persistence.md) requires in-memory edits and explicit persistence.
 Physical `LibraryTable` artifacts now own buffered source and editable `TableEntry` objects.
 Edits do not write files. Clients choose save, save as, close (saves pending changes), or terminal discard.
+`save()` checks nothing; `changed_on_disk()` and `validate()` are separate calls ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md)).
 
 `kicad_primitives.tables.LibraryTables` discovers, reads, resolves, and edits
 KiCad **symbol** and **footprint** library table files (`sym-lib-table`,
@@ -19,8 +20,8 @@ remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** config-home discovery; read and resolve global and project symbol and footprint tables; `${VAR}` expansion; nested `Table` rows; project shadowing; `find_libraries` under explicit roots; `portable_uri` spelling; `add_entry`, `rename`, `set_uri`, and `delete` on physical tables; `validate()`, `save()` with `overwrite`, `save_as()`, `discard()`, and `close()`.
-- **Defined, explicit failure:** ambiguous direct nicknames on an editing target; duplicate add or rename targets; external changes since open or save, including the save that a dirty close runs.
+- **Supported:** config-home discovery; read and resolve global and project symbol and footprint tables; `${VAR}` expansion; nested `Table` rows; project shadowing; `find_libraries` under explicit roots; `portable_uri` spelling; `add_entry`, `rename`, `set_uri`, and `delete` on physical tables; `validate()`, `changed_on_disk()`, bare `save()`, `save_as()`, `discard()`, and `close()`.
+- **Defined, explicit failure:** ambiguous direct nicknames on an editing target; duplicate add or rename targets; links, multiply linked files, and files with no write permission bits on save.
 - **Stored, not interpreted:** remote and plugin library types keep their rows, but resolution treats `uri` as a filesystem path.
 - **Deferred past 1.0:** `design_block_lib_table` as a product API; remote and plugin resolution; multi-file table transactions.
 
@@ -132,7 +133,9 @@ entry.set_uri("${KIPRJMOD}/BoardLocal.kicad_sym")
 assert table.entry("BoardLocal") is entry
 assert table.is_modified and tables.is_modified
 preview = table.to_bytes()  # Full pending source. No disk write.
-table.save()              # Persist this physical file only.
+table.validate()          # Optional: the pending source is a valid table.
+table.changed_on_disk()   # Optional: True when the file changed since it was read.
+table.save()              # Persist this physical file only. Checks nothing.
 entry.delete()            # Pending removal. This handle becomes stale.
 table.discard()           # Terminal exit. Pending removal is not written.
 table.close()             # Idempotent after discard.
@@ -147,7 +150,7 @@ A deleted handle never rebinds to a new row with the same nickname.
 There are no context mutation commands, `apply` switches, or dry-run aliases.
 
 A missing primary file has an empty buffered table. Neither access nor edits create that file.
-An explicit `save()` creates the file without overwriting a racing destination.
+An explicit `save()` creates the file. It does not check whether another writer created it meanwhile.
 For a nested `Table` row, `entry.included_table` returns its physical artifact through the same context.
 For a leaf, it returns `None`.
 Pending changes in a nested physical table affect this context's `libraries()` and `resolve()` results.
@@ -155,14 +158,14 @@ Each nested artifact saves or discards independently. Saving a root does not sav
 The context retains opened table snapshots. Open a new context to read external changes.
 
 ### Persistence and terminal exit
-Each physical table has `path`, `to_bytes()`, `is_modified`, `validate()`, `save()`, `save_as(path)`, `discard()`, and `close()`.
+Each physical table has `path`, `to_bytes()`, `is_modified`, `changed_on_disk()`, `validate()`, `save()`, `save_as(path)`, `discard()`, and `close()`.
 `is_modified` is a flag that edits set (ADR 0009). An edit back to the original content leaves it set.
-The table keeps a fingerprint (size, stat stamp, and content hash) of what it read, not a copy of the bytes. Checks stat first and hash only when the size matches but the stamp does not.
+The table keeps a fingerprint (size, stat stamp, and content hash) of what it read or last wrote, not a copy of the bytes. `changed_on_disk()` stats first and hashes only when the size matches but the stamp does not. A missing file counts as changed. For a table that did not exist when opened, only a file that now exists counts as changed.
 `table_path(type, scope)` reports the discovered primary location. `table.path` reports that artifact's current destination.
 `tables.is_modified` aggregates pending state from open physical artifacts, not files that the context has never opened.
 
 `close()` on a clean table writes nothing. A missing table that was never edited is not created.
-`close()` on a dirty table runs `save()`, then exits.
+`close()` on a dirty table runs the bare `save()`, then exits.
 If that save fails, `close()` raises and the table stays open with its pending changes.
 `discard()` is terminal exit without writing, not rollback or reload.
 Close and discard invalidate the artifact's editable entries. A later `close()` is harmless.
@@ -170,8 +173,9 @@ A `with` block closes on normal exit and discards on an exception.
 Mutations, discard, and finalizers never write.
 
 An existing clean table's `save()` writes nothing and checks nothing.
-A changed `save()` runs `validate()`, then compares the disk file with the fingerprint.
-A conflict raises `LibraryTableConflictError` and writes nothing, unless `save(overwrite=True)`.
+A changed `save()` replaces the whole file atomically and checks nothing (ADR 0010 D3).
+It runs no `validate()` and does not compare the disk file with the file that was read, so a change that another writer made after the read is replaced. A deleted table is written again.
+Call `changed_on_disk()` and `validate()` first when you want that protection.
 Changed saves keep the single-file link and permission safeguards.
 Table saves do not create an invented backup.
 `save_as(path)` writes one new file, then rebinds this artifact only after success.
@@ -179,7 +183,7 @@ It refuses existing destinations, symlinks, missing parent directories, and syml
 Use an existing canonical destination directory. The operation does not create parents.
 It leaves the original bytes and permissions unchanged and preserves the source permission mode on the new file.
 Read-only sources and readable linked sources can be copied because save-as does not overwrite them.
-Save-as still rejects an external change or deletion of the source since it was read.
+Save-as does not compare the source with the fingerprint; use `changed_on_disk()` for that.
 Failures retain the prior path, pending source, and fingerprint for inspection or retry.
 Table `revert()` belongs to [#78](https://github.com/plocher/kicad-primitives/issues/78) (ADR 0011 D6).
 Global and project tables can have the same basename. There is no combined context save-as layout.
@@ -199,7 +203,6 @@ Global and project tables can have the same basename. There is no combined conte
 - `InvalidLibraryTableError`: unreadable or malformed table structure.
 - `MissingLibraryError`: nickname not found for direct selection or resolution.
 - `AmbiguousLibraryError`: repeated direct nickname on an editing target. Effective resolution still takes the last winning leaf.
-- `LibraryTableConflictError`: physical source changed or disappeared since open/save.
 - `LibraryTableLifecycleError`: closed or discarded artifact, or stale entry.
 - `LibraryTablesError`: shared base.
 - Ordinary `ValueError` for empty nicknames/URIs and duplicate add/rename targets.

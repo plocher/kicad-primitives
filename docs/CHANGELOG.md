@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Implement ADR 0010 D3 and D6 at level 0: a bare `save()` and separate check calls (#89). Breaking, pre-1.0:
+  - `save()` on `SymbolLibrary`, `LibraryTable`, `SheetFile`, `Footprint`, and `Schematic` takes no `overwrite` argument and checks nothing: no conflict check, no hidden `validate()`, no symbol `.bak` copy, and no retry. It still writes atomically (same-directory `.tmp` dotfile, then rename), still refuses links, multiply linked files, and files with no write permission bits, and still writes nothing for a clean model. A file deleted after the load is written again with its remembered mode. Known cost (ADR 0010): a bare save can overwrite a file that changed on disk.
+  - Add `changed_on_disk()` to `SymbolLibrary`, `LibraryTable`, `SheetFile`, and `Footprint`, backed by the stat-first fingerprint. A missing file counts as changed; for a table that did not exist at open, only a file that now exists counts. `save()` and `save_as()` refresh the fingerprint.
+  - Add `SymbolLibrary.backup()`: copy the library file as it is on disk now to native `Foo.bak`, replacing an existing backup; return its path.
+  - `validate()` stays public and is no longer a hidden step of any save.
+  - `save_as()` no longer compares the source with the fingerprint. It still refuses an existing or unsafe destination.
+  - `Schematic.save()` writes changed sheet files children first with bare saves. The conflict class, the `"conflict"` `SheetSaveStatus`, and the retry are removed; a short-lived error during a write is now reported as `failed` without retry. The pre-write unwritable-target check, continue-on-permission-error, stop-on-lasting-error, and `SchematicSaveError` results stay. `Project.save()` still delegates to it.
+  - Remove `FileConflictError` (`kicad_primitives.symbols`) and `LibraryTableConflictError` (`kicad_primitives.tables`). `FootprintConflictError` stays for `FootprintLibrary.rename`; `SchematicConflictError` stays for `revert()` and project save-as.
+  (`docs/symbol-libraries.md`, `docs/footprint-libraries.md`, `docs/tables.md`, `docs/schematics.md`, `docs/projects.md`)
+
 - Accept ADR 0010 (owner, 2026-11-11) from the #78 grilling (`docs/adr/0010-load-save-locks-and-three-levels.md`): load and save for data, open and close only for locks, a new model on every load, a bare `save()` with separate check calls, and three levels (building blocks, required to be like KiCad, convenience choices). It replaces parts of ADR 0008, 0009, and 0011, and amends the wording of ADR 0012 section 3. Known cost: a bare save can overwrite a file that changed on disk. No code or public API change yet: the code keeps the earlier lifecycle until the implementation tickets land. AGENTS and CONTEXT updated.
 
 - Capture HITL research as adversarial map input and a post-1.0 MCP anchor: `docs/review/hitl-comparison-2026-11-10.md` and proposed ADR 0012 (`docs/adr/0012-future-mcp-tool-surface.md`). Not accepted; not a 1.0 gate; no public API change.
