@@ -216,12 +216,12 @@ with SymbolLibrary.open("Example.kicad_sym") as library:
 ### Same-location save
 
 `save()` writes the file and checks nothing ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D3).
-A clean `save()` writes nothing, whatever the format.
-A changed `save()` replaces the whole file. It runs no `validate()`, makes no backup, and does not compare the disk file with the file that was read.
-A change that another writer made after the load is replaced. A file that was deleted after the load is written again with its old permission mode.
+Every `save()` replaces the whole file with `to_bytes()`, also when the library has no edits; then the bytes are the same.
+It runs no `validate()`, makes no backup, and does not compare the disk file with the file that was read.
+A change that another writer made after the load is replaced. A file that was deleted after the load is written again with its old permission mode, so an unchanged model is not lost.
 Use the separate calls below before `save()` when you want their protection.
 
-Changed saves use a same-directory temporary dotfile with a `.tmp` suffix, flush and fsync it, and atomically rename it over the original. A reader sees the old file or the new file. The permission mode is kept.
+Saves use a same-directory temporary dotfile with a `.tmp` suffix, flush and fsync it, and atomically rename it over the original. A reader sees the old file or the new file. The permission mode is kept.
 Same-location `save()` refuses symlinks, multiply linked files, and files with no write permission bits.
 They remain readable and can be forked with `save_as()`.
 This preserves permission mode, not every platform-specific ACL, extended attribute, ownership detail, or inode identity.

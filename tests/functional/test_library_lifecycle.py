@@ -119,7 +119,7 @@ class LibraryLifecycleTests(unittest.TestCase):
         self.assertFalse(destination.with_suffix(".bak").exists())
         self.library.close()
 
-    def test_changed_saves_make_no_backup_and_noops_leave_the_file_alone(
+    def test_saves_make_no_backup_and_a_repeat_save_keeps_the_bytes(
         self,
     ) -> None:
         self.path.chmod(0o640)
@@ -128,9 +128,10 @@ class LibraryLifecycleTests(unittest.TestCase):
         self.library.save()
         self.assertFalse(backup.exists())
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640)
-        before = (self.path.stat().st_ino, self.path.read_bytes())
-        self.library.save()
-        self.assertEqual((self.path.stat().st_ino, self.path.read_bytes()), before)
+        before = self.path.read_bytes()
+        self.library.save()  # Every save writes; the bytes are the same.
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse(backup.exists())
         self.library.close()
 
     def test_save_as_failure_keeps_identity_and_pending_edits(self) -> None:

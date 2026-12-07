@@ -172,11 +172,10 @@ Close and discard invalidate the artifact's editable entries. A later `close()` 
 A `with` block closes on normal exit and discards on an exception.
 Mutations, discard, and finalizers never write.
 
-An existing clean table's `save()` writes nothing and checks nothing.
-A changed `save()` replaces the whole file atomically and checks nothing (ADR 0010 D3).
+Every `save()` replaces the whole file atomically with `to_bytes()` and checks nothing (ADR 0010 D3). A table with no edits writes the same bytes.
 It runs no `validate()` and does not compare the disk file with the file that was read, so a change that another writer made after the read is replaced. A deleted table is written again.
 Call `changed_on_disk()` and `validate()` first when you want that protection.
-Changed saves keep the single-file link and permission safeguards.
+Saves keep the single-file link and permission safeguards.
 Table saves do not create an invented backup.
 `save_as(path)` writes one new file, then rebinds this artifact only after success.
 It refuses existing destinations, symlinks, missing parent directories, and symlink or unwritable destination parents.

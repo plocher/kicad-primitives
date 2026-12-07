@@ -44,13 +44,11 @@ class SheetFileLifecycleTests(unittest.TestCase):
                     bad.write_text("(kicad_sch)")
                 SheetFile.open(bad)
 
-    def test_save_writes_changes_only_and_keeps_mode(self) -> None:
+    def test_save_writes_the_model_and_keeps_mode(self) -> None:
         self.path.chmod(0o640)
         sheet = SheetFile.open(self.path)
-        before = self.path.stat()
-        sheet.save()
-        self.assertEqual(self.path.stat().st_ino, before.st_ino)
-        self.assertEqual(self.path.stat().st_mtime_ns, before.st_mtime_ns)
+        sheet.save()  # Every save writes; an unchanged model keeps the bytes.
+        self.assertEqual(self.path.read_bytes(), SOURCE)
         sheet.symbol("R1").set_attribute("Value", "22K")
         self.assertTrue(sheet.is_modified)
         self.assertEqual(self.path.read_bytes(), SOURCE)
@@ -72,9 +70,8 @@ class SheetFileLifecycleTests(unittest.TestCase):
         self.assertFalse(sheet.changed_on_disk())
         self.path.unlink()
         self.assertTrue(sheet.changed_on_disk())
-        sheet.symbol("R1").set_attribute("Value", "33K")
-        sheet.save()  # A deleted file is written again.
-        self.assertIn(b'"33K"', self.path.read_bytes())
+        sheet.save()  # A deleted file is written again, even when unchanged.
+        self.assertEqual(self.path.read_bytes(), EDITED)
 
     def test_validate_rejects_read_only_formats_without_writing(self) -> None:
         SheetFile.open(self.path).validate()

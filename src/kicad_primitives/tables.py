@@ -270,17 +270,15 @@ class LibraryTable:
     def save(self) -> None:
         """Write this file only, and check nothing; failures keep pending changes.
 
-        A table that did not exist when opened is created. An existing clean
-        table writes nothing. A changed table replaces the file whole and
-        atomically. The save runs no :meth:`validate` and does not compare
+        Every call replaces the file whole and atomically with
+        :meth:`to_bytes`; a table that did not exist when opened is created,
+        and an unchanged table writes the same bytes. The save runs no :meth:`validate` and does not compare
         the disk file with the file that was read (ADR 0010): use
         :meth:`changed_on_disk` and :meth:`validate` first when wanted. A
         deleted file is written again. A link, a multiply linked file, or a
         file with no write permission bits is refused. No backup is made.
         """
         self._check_open()
-        if self._fingerprint is not None and not self._modified:
-            return
         output = self.to_bytes()
         written = _symbol_persist.write_source(
             self._path,

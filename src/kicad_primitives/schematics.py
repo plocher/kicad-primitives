@@ -119,7 +119,8 @@ class SheetSaveResult:
     """What :meth:`Schematic.save` or :meth:`Schematic.validate` found for one file.
 
     ``written``: saved. ``failed``: an error stopped this file; ``reason``
-    says which. ``unsaved``: not attempted, because the save stopped first.
+    says which. ``unsaved``: not written; :meth:`Schematic.validate` reports
+    the files that pass this way.
     """
 
     path: Path
@@ -128,11 +129,11 @@ class SheetSaveResult:
 
 
 class SchematicSaveError(SchematicError):
-    """``Schematic.save()`` did not write every changed sheet file.
+    """``Schematic.save()`` or ``validate()`` did not pass every sheet file.
 
-    ``results`` lists each changed sheet file, children before parents, as
-    written, failed, or unsaved, with the reason. Written files are saved;
-    all others keep their unsaved changes.
+    ``results`` lists each sheet file in the write set, children before
+    parents, with the reason. Written files are saved; all others keep their
+    unsaved changes.
     """
 
     def __init__(self, message: str, results: tuple[SheetSaveResult, ...]) -> None:
@@ -423,10 +424,10 @@ class SheetFile:
             raise InvalidSchematicError(f"Invalid sheet file source: {exc}") from exc
 
     def save(self) -> None:
-        """Write this file to its location when it has unsaved changes; check nothing.
+        """Write this file to its location; check nothing.
 
-        A clean save writes nothing. A changed save replaces the file whole
-        and atomically. It runs no :meth:`validate`, no KiCad, makes no
+        Every call replaces the file whole and atomically with
+        :meth:`to_bytes`; an unchanged sheet file writes the same bytes. It runs no :meth:`validate`, no KiCad, makes no
         backup, checks no lock, and does not compare the disk file with the
         file that was read (ADR 0010): use :meth:`changed_on_disk` and
         :meth:`validate` first when wanted. A deleted file is written again
@@ -434,8 +435,6 @@ class SheetFile:
         write permission bits is refused. Failures keep the unsaved changes.
         """
         self._check_open()
-        if not self._modified:
-            return
         output = self.to_bytes()
         written = _symbol_persist.write_source(
             self.path,
@@ -808,28 +807,25 @@ class Schematic:
         _schematic_save.validate(self)
 
     def save(self) -> None:
-        """Write the sheet files that have unsaved changes; touch no others.
+        """Write the sheet files that have unsaved changes or are missing on disk.
 
         This deviates from KiCad on purpose (ADR 0011 D3): KiCad rewrites
-        every sheet file. A clean save writes nothing. Child sheet files are
-        written before their parents, each with the bare
-        :meth:`SheetFile.save`. The save runs no :meth:`validate`, no KiCad,
-        makes no backup, checks no lock, and does not compare disk files
-        with the files that were read (ADR 0010): use
+        every sheet file. Unchanged sheet files whose file exists are not
+        touched. A sheet file whose file is missing is written again, so a
+        deleted file is not lost. Child sheet files are written before their
+        parents, each with the bare :meth:`SheetFile.save`. The save runs no
+        :meth:`validate`, no KiCad, makes no backup, checks no lock, and does
+        not compare disk files with the files that were read (ADR 0010): use
         :meth:`SheetFile.changed_on_disk` and :meth:`validate` first when
         wanted.
 
-        Failure reporting: an unwritable target (a link, a multiply linked
-        file, or missing write permission) found before any write stops the
-        save with nothing written. During the writes, a permission error or
-        a short-lived system error marks that file failed and the save goes
-        on; nothing is retried. A lasting or unknown system error stops the
-        save at once.
+        Every sheet file in the write set is tried. A file that fails is
+        reported and keeps its unsaved changes; the save goes on with the
+        others. Nothing is retried; a later save tries again.
 
         Raises:
-            SchematicSaveError: not every changed sheet file was written.
-                ``results`` lists each one. A later save writes only what is
-                still unsaved.
+            SchematicSaveError: not every sheet file in the write set was
+                written. ``results`` lists each one as written or failed.
         """
         self._check_open()
         from . import _schematic_save

@@ -177,7 +177,7 @@ class AttributeEditTests(PersistenceCase):
         self.assertEqual(legacy.to_bytes(), raw)
         self.assertFalse(legacy.is_modified)
         self.assertFalse((self.path / "LegacyCopy.kicad_mod").exists())
-        legacy.save()  # clean: an unmodifiable model has nothing to write
+        legacy.save()  # an unmodified model writes its own bytes back
         legacy.close()  # clean close of a read-only file writes nothing
         self.assertEqual((self.path / "Legacy.kicad_mod").read_bytes(), raw)
 
@@ -221,9 +221,8 @@ class SaveTests(PersistenceCase):
         self.assertEqual(
             self.library.summary("R_0603").attribute("Value").value, "saved"
         )
-        inode = self.file.stat().st_ino
-        footprint.save()
-        self.assertEqual(self.file.stat().st_ino, inode)
+        footprint.save()  # Every save writes; the bytes are the same.
+        self.assertEqual(self.file.read_bytes(), pending)
 
     def test_bare_save_writes_over_an_external_change(self) -> None:
         footprint = self.library.footprint("R_0603")

@@ -67,7 +67,7 @@ if project.is_modified:
 ```
 
 `project.save()` saves every changed document the project owns, without closing.
-Today that is the schematic: `project.save()` calls `Schematic.save()`, which writes each changed sheet file with the bare `SheetFile.save()`.
+Today that is the schematic: `project.save()` calls `Schematic.save()`, which writes each changed or missing sheet file with the bare `SheetFile.save()`.
 It runs no `validate()` and no changed-on-disk check ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md)); call `schematic.validate()` and `SheetFile.changed_on_disk()` first when you want them.
 An artifact that was never opened is never written.
 Files that no editor changes (`.kicad_pro`, `.kicad_prl`, `.kicad_dru`, the PCB, jobsets) are never written.

@@ -50,14 +50,13 @@ class TableArtifactTests(unittest.TestCase):
         self.assertIn(b"/new.kicad_sym", self.path.read_bytes())
         self.assertFalse(table.is_modified)
         self.assertFalse(table.changed_on_disk())
-        before = self.path.stat().st_mtime_ns
-        table.save()
-        self.assertEqual(self.path.stat().st_mtime_ns, before)
+        written = self.path.read_bytes()
+        table.save()  # Every save writes; an unchanged table keeps the bytes.
+        self.assertEqual(self.path.read_bytes(), written)
         self.path.unlink()
         self.assertTrue(table.changed_on_disk())
-        table.entry("Old").set_uri("/again.kicad_sym")
-        table.save()  # A deleted table is written again.
-        self.assertIn(b"/again.kicad_sym", self.path.read_bytes())
+        table.save()  # A deleted table is written again, even when unchanged.
+        self.assertEqual(self.path.read_bytes(), written)
 
     def test_changed_on_disk_for_a_table_missing_at_load(self) -> None:
         table = self.tables.table("footprint", "global")

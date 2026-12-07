@@ -264,11 +264,12 @@ class Footprint:
         return _symbol_persist.changed_on_disk(self._fingerprint, self._path)
 
     def save(self) -> None:
-        """Write this footprint to its path when it has unsaved changes; check nothing.
+        """Write this footprint to its path; check nothing.
 
-        A clean footprint writes nothing. A changed footprint replaces the
-        file whole: a same-directory temporary file renamed into place, so a
-        failure leaves the original untouched and the edits in memory. The
+        Every call replaces the file whole with :meth:`to_bytes`: a
+        same-directory temporary file renamed into place, so a failure leaves
+        the original untouched and the edits in memory. An unchanged
+        footprint writes the same bytes. The
         save runs no :meth:`validate` and does not compare the disk file
         with the file that was read (ADR 0010): use :meth:`changed_on_disk`
         and :meth:`validate` first when wanted. A deleted file is written
@@ -277,8 +278,6 @@ class Footprint:
         a footprint, and neither does this.
         """
         self._check_open()
-        if not self._modified:
-            return
         output = self.to_bytes()
         written = _symbol_persist.write_source(
             self._path, output, mode=self._mode, label="Footprint"

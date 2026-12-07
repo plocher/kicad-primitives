@@ -344,10 +344,11 @@ class SymbolLibrary:
         return out
 
     def save(self) -> None:
-        """Write this library to its path when it has unsaved changes; check nothing.
+        """Write this library to its path; check nothing.
 
-        A clean library writes nothing. A changed library replaces the file
-        whole and atomically, so a reader sees the old file or the new file.
+        Every call replaces the file whole and atomically with
+        :meth:`to_bytes`, so a reader sees the old file or the new file. An
+        unchanged library writes the same bytes; a deleted file comes back.
         The save runs no :meth:`validate`, makes no backup, and does not
         compare the disk file with the file that was read (ADR 0010): use
         :meth:`changed_on_disk`, :meth:`validate`, and :meth:`backup` first
@@ -356,8 +357,6 @@ class SymbolLibrary:
         is refused. OS errors propagate; a failed save keeps the edits.
         """
         self._check_open()
-        if not self._modified:
-            return
         output = self.to_bytes()
         written = _symbol_persist.write_source(
             self._path, output, mode=self._mode, label="Library"
