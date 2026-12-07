@@ -1,16 +1,16 @@
-"""The layer-1 Schematic.save() policy over layer-0 SheetFile saves (ADR 0011 D3, D4).
+"""The level-1 Schematic.save() over level-0 bare SheetFile saves.
 
-Write set (D3): only sheet files with unsaved changes. Unchanged files are not
-touched. Order: child sheet files before their parents.
+Write set (ADR 0011 D3): only sheet files with unsaved changes. Unchanged
+files are not touched. Order: child sheet files before their parents.
 
-Failure classes (D4):
+ADR 0010 removes the hidden validate(), the conflict class, and the retry of
+ADR 0011 D4; they belong to the client or to level 2. What remains is the
+failure reporting (ADR 0010 leaves it open; kept as it was):
 
-- Content (validate) or target problems found before any write: write nothing.
-- Permissions found before any write: write nothing.
-- Conflict, before any write and again before each replace: never retry, never
-  overwrite (unless the caller asks for overwrite); that sheet stays unsaved.
-- Permission change during a write: report, no retry.
-- Short-lived system error during a write: continue, then retry once at the end.
+- Target problems found before any write (link, multiply linked, missing
+  write permission): write nothing.
+- Permission error or short-lived system error during a write: report that
+  file as failed and go on. No retry.
 - Lasting or unknown system error during a write: stop at once.
 """
 
@@ -19,23 +19,18 @@ from __future__ import annotations
 import errno
 import os
 import stat
-import time
 from typing import TYPE_CHECKING, Literal, NoReturn
 
 from .schematics import (
     InvalidSchematicError,
-    SchematicConflictError,
     SchematicSaveError,
     SheetSaveResult,
     UnsupportedSchematicOperationError,
-    _matches_disk,
 )
 
 if TYPE_CHECKING:
     from .schematics import Schematic, SheetFile
 
-# Fixed internal retry bound (D4): one retry, after this wait in seconds.
-_RETRY_DELAY = 0.25
 _TRANSIENT = frozenset(
     {errno.EINTR, errno.EAGAIN, errno.EWOULDBLOCK, errno.EBUSY, errno.ETIMEDOUT}
 )
@@ -60,20 +55,20 @@ def _target_problem(sheet: SheetFile) -> str | None:
     try:
         info = sheet.path.lstat()
     except FileNotFoundError:
-        return None  # A missing file is a conflict, not a target problem.
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        return "not a regular, non-symlink, singly linked file"
-    if not stat.S_IMODE(info.st_mode) & 0o222 or not os.access(sheet.path, os.W_OK):
-        return "file is not writable"
+        info = None  # A bare save writes a deleted file again.
+    if info is not None:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return "not a regular, non-symlink, singly linked file"
+        if not stat.S_IMODE(info.st_mode) & 0o222 or not os.access(sheet.path, os.W_OK):
+            return "file is not writable"
     parent = sheet.path.parent
-    mode = stat.S_IMODE(parent.stat().st_mode)
+    try:
+        mode = stat.S_IMODE(parent.stat().st_mode)
+    except FileNotFoundError:
+        return f"directory does not exist: {parent}"
     if not mode & 0o222 or not mode & 0o111 or not os.access(parent, os.W_OK | os.X_OK):
         return f"directory is not writable: {parent}"
     return None
-
-
-def _is_conflict(sheet: SheetFile) -> bool:
-    return not _matches_disk(sheet)
 
 
 def _raise(
@@ -101,12 +96,11 @@ def validate(schematic: Schematic) -> None:
         _raise("Invalid content; nothing was written", changed, failures)
 
 
-def save(schematic: Schematic, *, overwrite: bool) -> None:
-    """Write every changed sheet file under the D4 failure policy."""
+def save(schematic: Schematic) -> None:
+    """Write every changed sheet file, children first, with bare saves."""
     changed = tuple(f for f in schematic._write_order() if f._modified)
     if not changed:
         return
-    validate(schematic)
     blocked = {
         sheet: SheetSaveResult(sheet.path, "failed", problem)
         for sheet in changed
@@ -115,47 +109,20 @@ def save(schematic: Schematic, *, overwrite: bool) -> None:
     if blocked:
         _raise("Cannot write some sheet files; nothing was written", changed, blocked)
     results: dict[SheetFile, SheetSaveResult] = {}
-    if not overwrite:
-        for sheet in changed:
-            if _is_conflict(sheet):
-                results[sheet] = SheetSaveResult(
-                    sheet.path, "conflict", "the disk file is not the file read"
-                )
-    retry: list[SheetFile] = []
     for index, sheet in enumerate(changed):
-        if sheet in results:
-            continue
-        outcome, kind = _write(sheet, overwrite=overwrite)
-        results[sheet] = outcome
-        if kind == "transient":
-            retry.append(sheet)
-        elif kind == "lasting":
-            for later in changed[index + 1 :]:
-                results.setdefault(
-                    later,
-                    SheetSaveResult(later.path, "unsaved", "save stopped early"),
-                )
-            _raise("A lasting error stopped the save", changed, results)
-    if retry:
-        time.sleep(_RETRY_DELAY)
-        for sheet in retry:
-            if not overwrite and _is_conflict(sheet):
-                results[sheet] = SheetSaveResult(
-                    sheet.path, "conflict", "the disk file is not the file read"
-                )
-            else:
-                results[sheet], _ = _write(sheet, overwrite=overwrite)
+        try:
+            sheet.save()
+        except OSError as exc:
+            results[sheet] = SheetSaveResult(sheet.path, "failed", str(exc))
+            if _kind(exc) == "lasting":
+                for later in changed[index + 1 :]:
+                    results[later] = SheetSaveResult(
+                        later.path, "unsaved", "save stopped early"
+                    )
+                _raise("A lasting error stopped the save", changed, results)
+        except UnsupportedSchematicOperationError as exc:
+            results[sheet] = SheetSaveResult(sheet.path, "failed", str(exc))
+        else:
+            results[sheet] = SheetSaveResult(sheet.path, "written")
     if any(result.status != "written" for result in results.values()):
         _raise("Some sheet files were not written", changed, results)
-
-
-def _write(
-    sheet: SheetFile, *, overwrite: bool
-) -> tuple[SheetSaveResult, _Kind | None]:
-    try:
-        sheet.save(overwrite=overwrite)
-    except SchematicConflictError as exc:
-        return SheetSaveResult(sheet.path, "conflict", str(exc)), None
-    except OSError as exc:
-        return SheetSaveResult(sheet.path, "failed", str(exc)), _kind(exc)
-    return SheetSaveResult(sheet.path, "written"), None

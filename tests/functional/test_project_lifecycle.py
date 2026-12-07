@@ -4,6 +4,7 @@
 else: it runs no KiCad, writes no backup, and checks no lock.
 """
 
+import errno
 import os
 import unittest
 from pathlib import Path
@@ -100,16 +101,21 @@ class ProjectLifecycleTests(ProjectCase):
         project = Project.open(self.pro)
         sheet = project.schematic().files[0]
         sheet.symbol("R1").set_attribute("Value", "22K")
-        self.sch.write_bytes(SOURCE + b"\n")
-        with self.assertRaises(SchematicSaveError) as caught:
+        with (
+            patch(
+                "kicad_primitives._symbol_persist.os.replace",
+                side_effect=OSError(errno.ENOSPC, "disk full"),
+            ),
+            self.assertRaises(SchematicSaveError) as caught,
+        ):
             project.close()
         self.assertEqual(
             [(r.path, r.status) for r in caught.exception.results],
-            [(self.sch, "conflict")],
+            [(self.sch, "failed")],
         )
         self.assertFalse(project.is_closed)
         self.assertTrue(project.is_modified)
-        self.assertEqual(self.sch.read_bytes(), SOURCE + b"\n")
+        self.assertEqual(self.sch.read_bytes(), SOURCE)
 
     def test_with_block_saves_on_normal_exit_and_discards_on_exception(
         self,
@@ -159,15 +165,23 @@ class ProjectLifecycleTests(ProjectCase):
         root_file.symbol("R1").set_attribute("Value", "22K")
         child_file.symbol("R2").set_attribute("Value", "33K")
         child_original = child_path.read_bytes()
-        child_path.write_bytes(child_original + b"\n")
-        with self.assertRaises(SchematicSaveError) as caught:
+        real_replace = os.replace
+
+        def denied(source: Path, target: Path) -> None:
+            if Path(target) == child_path:
+                raise PermissionError(errno.EACCES, "denied")
+            real_replace(source, target)
+
+        with (
+            patch("kicad_primitives._symbol_persist.os.replace", side_effect=denied),
+            self.assertRaises(SchematicSaveError) as caught,
+        ):
             project.save()
         statuses = {r.path: r.status for r in caught.exception.results}
-        self.assertEqual(statuses, {child_path: "conflict", self.sch: "written"})
+        self.assertEqual(statuses, {child_path: "failed", self.sch: "written"})
         self.assertFalse(root_file.is_modified)
         self.assertTrue(child_file.is_modified)
-        self.assertEqual(child_path.read_bytes(), child_original + b"\n")
-        child_path.write_bytes(child_original)
+        self.assertEqual(child_path.read_bytes(), child_original)
         project.save()
         self.assertFalse(project.is_modified)
         self.assertIn(b'"33K"', child_path.read_bytes())

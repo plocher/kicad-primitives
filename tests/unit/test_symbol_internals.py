@@ -8,7 +8,7 @@ from unittest.mock import patch
 from lossless_sexpr import parse
 
 from kicad_primitives import _symbol_parse, _symbol_persist
-from kicad_primitives.symbols import FileConflictError, InvalidLibraryError
+from kicad_primitives.symbols import InvalidLibraryError
 
 ORIGINAL = b'(kicad_symbol_lib (version 20251024) (symbol "A" (property "Note" "old")))'
 
@@ -64,20 +64,40 @@ class EditPostconditionTests(unittest.TestCase):
 
 
 class PersistenceMechanismTests(unittest.TestCase):
-    def test_change_while_temp_output_is_written_fails_final_check(self) -> None:
+    def test_bare_write_ignores_a_change_made_while_output_is_staged(self) -> None:
+        """ADR 0010: the write checks nothing; the last writer wins, atomically."""
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "Example.kicad_sym"
             path.write_bytes(ORIGINAL)
-            foreign = ORIGINAL.replace(b'"old"', b'"foreign"')
-            with (
-                patch(
-                    "kicad_primitives._symbol_persist.os.fsync",
-                    side_effect=lambda fd: path.write_bytes(foreign),
-                ),
-                self.assertRaises(FileConflictError),
+            output = ORIGINAL.replace(b'"old"', b'"new"')
+            with patch(
+                "kicad_primitives._symbol_persist.os.fsync",
+                side_effect=lambda fd: path.write_bytes(b"foreign"),
             ):
-                _symbol_persist.save_source(
-                    path, ORIGINAL, ORIGINAL.replace(b'"old"', b'"new"')
-                )
-            self.assertEqual(path.read_bytes(), foreign)
+                _symbol_persist.write_source(path, output)
+            self.assertEqual(path.read_bytes(), output)
             self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_bare_write_creates_a_missing_file_with_the_given_mode(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Example.kicad_sym"
+            info = _symbol_persist.write_source(path, ORIGINAL, mode=0o640)
+            self.assertEqual(path.read_bytes(), ORIGINAL)
+            self.assertEqual(info.st_mode & 0o7777, 0o640)
+            self.assertEqual(path.stat().st_mode & 0o7777, 0o640)
+
+    def test_changed_on_disk_without_a_fingerprint_means_the_file_now_exists(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sym-lib-table"
+            self.assertFalse(_symbol_persist.changed_on_disk(None, path))
+            path.write_bytes(b"x")
+            self.assertTrue(_symbol_persist.changed_on_disk(None, path))
+
+    def test_backup_name_replaces_the_suffix(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "Example.kicad_sym"
+            self.assertEqual(
+                _symbol_persist.backup_path(path), path.with_name("Example.bak")
+            )

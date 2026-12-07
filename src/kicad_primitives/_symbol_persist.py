@@ -1,4 +1,9 @@
-"""Optimistic single-file persistence, not a lock/session or transaction system."""
+"""Level-0 single-file persistence: bare atomic writes and separate checks.
+
+ADR 0010 D3: a save writes and checks nothing. The "changed on disk" check
+(:func:`changed_on_disk`) and the symbol-library backup (:func:`backup_source`)
+are separate calls. This is not a lock, session, or transaction system.
+"""
 
 import os
 import stat
@@ -7,15 +12,15 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
-from ._symbol_types import FileConflictError, UnsupportedOperationError
+from ._symbol_types import UnsupportedOperationError
 
 
 @dataclass(frozen=True)
 class Fingerprint:
     """What an artifact remembers about the file it read: size, stamp, and hash.
 
-    ADR 0009 write promise: no silent overwrite, without keeping the original
-    bytes in memory. The fingerprint stands in for the baseline bytes.
+    It is the record for the "changed on disk" check (ADR 0010, ADR 0011 D6),
+    without keeping the original bytes in memory.
 
     ``stamp`` is the file's (device, inode, modification time) when known.
     A check is a cheap ``stat()`` first: a different size means changed; the
@@ -142,172 +147,13 @@ def _file_version(info: os.stat_result) -> tuple[int, ...]:
     )
 
 
-def _backup_recovery(path: Path, raw: bytes, mode: int) -> Path:
-    fd, name = tempfile.mkstemp(
-        prefix=f".{path.name}.recovery.", suffix=".tmp", dir=path.parent
-    )
-    recovery = Path(name)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fchmod(stream.fileno(), mode)
-            os.fsync(stream.fileno())
-    except BaseException:
-        recovery.unlink(missing_ok=True)
-        raise
-    return recovery
-
-
-def _recover_backup(
-    path: Path,
-    installed: os.stat_result,
-    baseline: bytes,
-    recovery: Path | None,
-) -> None:
-    """Restore only our installed backup, never a concurrent replacement/version."""
-    try:
-        info = _check_baseline(path, baseline, label="Library backup")
-        if _file_version(info) != _file_version(installed):
-            raise FileConflictError(
-                f"Library backup changed during failed save: {path}"
-            )
-        if recovery is None:
-            path.unlink()
-        else:
-            os.replace(recovery, path)
-    except Exception as exc:
-        retained = "" if recovery is None else f"; prior backup retained at {recovery}"
-        raise FileConflictError(
-            f"Cannot restore backup after failed save; concurrent backup left untouched: {path}{retained}"
-        ) from exc
-
-
-def save_library_source(
-    path: Path, baseline: Baseline | None, output: bytes
-) -> os.stat_result:
-    """Back up a changed library to native Foo.bak before replacing Foo.kicad_sym.
-
-    The backup holds the bytes on disk now, not a stored copy (ADR 0009).
-    *baseline* ``None`` is the explicit overwrite: no conflict check.
-    Return the stat of the library file as written.
-    """
-    info = _check_baseline(path, baseline)
-    raw = path.read_bytes()
-    if baseline is not None and not _matches(baseline, raw):
-        raise FileConflictError(f"Library changed on disk: {path}")
-    if output == raw:
-        return info
-    if not stat.S_IMODE(info.st_mode) & 0o222:
-        raise PermissionError(f"Library has no write permission bits: {path}")
-    # Resolve directory aliases, not the final backup filename: do not follow links.
-    backup = path.parent.resolve() / path.with_suffix(".bak").name
-    if backup == path.resolve():
-        raise UnsupportedOperationError("Library and backup destinations collide")
-    parent_mode = stat.S_IMODE(backup.parent.stat().st_mode)
-    if (
-        not parent_mode & 0o222
-        or not parent_mode & 0o111
-        or not os.access(backup.parent, os.W_OK | os.X_OK)
-    ):
-        raise PermissionError(
-            f"Library destination directory is not writable: {backup.parent}"
-        )
-    prior: bytes | None = None
-    recovery: Path | None = None
-    retain_recovery = False
-    try:
-        backup_info = backup.lstat()
-    except FileNotFoundError:
-        backup_info = None
-    if backup_info is not None:
-        if (backup_info.st_dev, backup_info.st_ino) == (info.st_dev, info.st_ino):
-            raise UnsupportedOperationError("Library and backup destinations collide")
-        if not stat.S_ISREG(backup_info.st_mode) or backup_info.st_nlink != 1:
-            raise UnsupportedOperationError(
-                "Backup requires a regular singly linked file"
-            )
-        if not stat.S_IMODE(backup_info.st_mode) & 0o222:
-            raise PermissionError(f"Backup has no write permission bits: {backup}")
-        prior = backup.read_bytes()
-        _check_baseline(backup, prior, label="Library backup")
-        recovery = _backup_recovery(backup, prior, stat.S_IMODE(backup_info.st_mode))
-    try:
-        try:
-            if prior is None:
-                expected = save_new_source(backup, raw, mode=stat.S_IMODE(info.st_mode))
-            else:
-                expected = save_source(backup, prior, raw, label="Library backup")
-            installed = _check_baseline(backup, raw, label="Installed library backup")
-            # Own rename/link operations can change ctime/nlink, not file data facts.
-            if (
-                installed.st_dev,
-                installed.st_ino,
-                installed.st_mode,
-                installed.st_size,
-                installed.st_mtime_ns,
-            ) != (
-                expected.st_dev,
-                expected.st_ino,
-                expected.st_mode,
-                expected.st_size,
-                expected.st_mtime_ns,
-            ):
-                raise FileConflictError("Installed backup was concurrently changed")
-        except BaseException as exc:
-            if recovery is not None and backup_info is not None:
-                try:
-                    current = _check_baseline(
-                        backup, prior or b"", label="Library backup"
-                    )
-                    unchanged = _file_version(current) == _file_version(backup_info)
-                except (OSError, FileConflictError, UnsupportedOperationError):
-                    unchanged = False
-                if not unchanged:
-                    retain_recovery = True
-                    raise FileConflictError(
-                        f"Backup changed before source save; prior backup retained at {recovery}"
-                    ) from exc
-            raise
-        try:
-            written = save_source(path, raw, output)
-        except BaseException:
-            try:
-                _recover_backup(backup, installed, raw, recovery)
-            except FileConflictError:
-                retain_recovery = recovery is not None
-                raise
-            raise
-    finally:
-        if recovery is not None and not retain_recovery:
-            recovery.unlink(missing_ok=True)
-    return written
-
-
-def _check_read_baseline(
-    path: Path,
-    baseline: Baseline,
-    *,
-    conflict_error: type[Exception] = FileConflictError,
-    label: str = "Library",
-) -> os.stat_result:
-    """Check source freshness for copying, without requiring overwrite permissions."""
-    try:
-        info = path.stat()
-        if not _matches_disk(baseline, path, info):
-            raise conflict_error(f"{label} changed on disk: {path}")
-    except FileNotFoundError as exc:
-        raise conflict_error(f"{label} no longer exists: {path}") from exc
-    return info
-
-
 def _check_baseline(
     path: Path,
     baseline: Baseline | None,
     *,
-    conflict_error: type[Exception] = FileConflictError,
+    conflict_error: type[Exception],
     unsupported_error: type[Exception] = UnsupportedOperationError,
-    label: str = "Library",
+    label: str = "File",
 ) -> os.stat_result:
     """Check file shape and, unless *baseline* is ``None``, unchanged content."""
     try:
@@ -323,59 +169,118 @@ def _check_baseline(
     return info
 
 
-def save_source(
-    path: Path,
-    baseline: Baseline | None,
-    output: bytes,
-    *,
-    conflict_error: type[Exception] = FileConflictError,
-    unsupported_error: type[Exception] = UnsupportedOperationError,
-    label: str = "Library",
-) -> os.stat_result:
-    """Replace one existing file atomically after an optimistic baseline check.
+def changed_on_disk(fingerprint: Fingerprint | None, path: Path) -> bool:
+    """Whether *path* differs from the file that *fingerprint* recorded.
 
-    *baseline* is the bytes the artifact read, or their :class:`Fingerprint`.
-    ``None`` is the explicit overwrite: no conflict check, but the same atomic
-    replace. An output equal to the baseline replaces nothing. The temporary
-    file is a same-directory dotfile with a ``.tmp`` suffix, never a KiCad
-    file name.
+    A ``stat()`` decides first; the file is read and hashed only when the
+    size is equal and the stamp differs. A missing file is a change. With
+    no *fingerprint* (the file did not exist at load), only a file that now
+    exists is a change.
     """
-    info = _check_baseline(
-        path,
-        baseline,
-        conflict_error=conflict_error,
-        unsupported_error=unsupported_error,
-        label=label,
-    )
-    if baseline is not None and _matches(baseline, output):
-        return info
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return fingerprint is not None
+    if fingerprint is None:
+        return True
+    decision = fingerprint.quick(info)
+    if decision is not None:
+        return not decision
+    try:
+        return not fingerprint.matches(path.read_bytes())
+    except FileNotFoundError:
+        return True
+
+
+def _check_target(
+    path: Path, *, unsupported_error: type[Exception], label: str
+) -> os.stat_result | None:
+    """Refuse a target that an in-place replace would damage; ``None`` if missing."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise unsupported_error(
+            f"Save requires a regular, non-symlink, singly linked file: {path}"
+        )
     if not stat.S_IMODE(info.st_mode) & 0o222:
         raise PermissionError(f"{label} has no write permission bits: {path}")
+    return info
+
+
+def write_source(
+    path: Path,
+    output: bytes,
+    *,
+    mode: int = 0o644,
+    unsupported_error: type[Exception] = UnsupportedOperationError,
+    label: str = "File",
+) -> os.stat_result:
+    """Replace or create one file atomically; check nothing about its content.
+
+    The bytes go to a same-directory dotfile with a ``.tmp`` suffix (never a
+    KiCad file name), are flushed, and are renamed over *path*, so a reader
+    sees the old file or the new file. An existing file keeps its mode; a
+    missing file is created with *mode*. A symlink, a multiply linked or
+    non-regular file, and a file with no write permission bits are refused
+    before any write. Return the stat of the file as written.
+    """
+    info = _check_target(path, unsupported_error=unsupported_error, label=label)
+    final_mode = mode if info is None else stat.S_IMODE(info.st_mode)
     fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     temporary = Path(name)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(output)
             stream.flush()
-            os.fchmod(stream.fileno(), stat.S_IMODE(info.st_mode))
+            os.fchmod(stream.fileno(), final_mode)
             os.fsync(stream.fileno())
             installed = os.fstat(stream.fileno())
-        final_info = _check_baseline(
-            path,
-            baseline,
-            conflict_error=conflict_error,
-            unsupported_error=unsupported_error,
-            label=label,
-        )
-        if (final_info.st_dev, final_info.st_ino, final_info.st_mode) != (
-            info.st_dev,
-            info.st_ino,
-            info.st_mode,
-        ):
-            raise conflict_error(
-                f"{label} identity or permissions changed during save: {path}"
-            )
         os.replace(temporary, path)
         return installed
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def current_mode(path: Path, default: int) -> int:
+    """The permission bits of *path* now, or *default* when it is missing."""
+    try:
+        return stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        return default
+
+
+def backup_path(path: Path) -> Path:
+    """KiCad's native backup name: the suffix is replaced (``Foo.bak``)."""
+    return path.parent.resolve() / path.with_suffix(".bak").name
+
+
+def backup_source(path: Path) -> Path:
+    """Copy the bytes on disk at *path* to native ``Foo.bak``; return its path.
+
+    The copy holds the disk bytes now, not an in-memory original. An
+    existing ``.bak`` is replaced atomically, as KiCad does. A missing
+    *path* raises ``FileNotFoundError``. A backup that would collide with the
+    source, or that is a link or non-regular file, is refused before any
+    write.
+    """
+    info = path.stat()
+    raw = path.read_bytes()
+    backup = backup_path(path)
+    if backup == path.resolve():
+        raise UnsupportedOperationError("Library and backup destinations collide")
+    try:
+        existing = backup.lstat()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and (existing.st_dev, existing.st_ino) == (
+        info.st_dev,
+        info.st_ino,
+    ):
+        raise UnsupportedOperationError("Library and backup destinations collide")
+    if existing is None:
+        save_new_source(backup, raw, mode=stat.S_IMODE(info.st_mode))
+    else:
+        write_source(backup, raw, label="Library backup")
+    return backup

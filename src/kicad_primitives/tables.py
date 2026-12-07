@@ -30,7 +30,6 @@ __all__ = [
     "LibraryEntry",
     "LibraryScope",
     "LibraryTable",
-    "LibraryTableConflictError",
     "LibraryTableLifecycleError",
     "LibraryTables",
     "LibraryTablesError",
@@ -89,10 +88,6 @@ class LibraryEntry:
     table_path: Path
 
 
-class LibraryTableConflictError(LibraryTablesError, RuntimeError):
-    """A physical table changed on disk since its successful open or save."""
-
-
 class LibraryTableLifecycleError(LibraryTablesError, RuntimeError):
     """A table is closed or discarded, or an entry is stale."""
 
@@ -124,8 +119,10 @@ class LibraryTable:
         self._scope = scope
         # None: the file did not exist when opened; save creates it.
         self._fingerprint: _symbol_persist.Fingerprint | None = None
+        self._mode = 0o600
         raw: bytes | None = None
         if path.exists():
+            self._mode = path.stat().st_mode & 0o7777
             self._fingerprint, raw = _symbol_persist.Fingerprint.read(path)
         self._modified = False
         self._source = (
@@ -192,8 +189,21 @@ class LibraryTable:
         self._check_open()
         return self._modified
 
+    def changed_on_disk(self) -> bool:
+        """Whether the file on disk changed since this table was opened or saved.
+
+        A ``stat()`` decides first; the file is hashed only when its size is
+        equal and its stamp differs. A missing file counts as changed. For a
+        table that did not exist when opened, only a file that now exists
+        counts as changed. This is a query: :meth:`save` does not call it.
+        """
+        self._check_open()
+        return _symbol_persist.changed_on_disk(self._fingerprint, self._path)
+
     def validate(self) -> None:
         """Check that the current content is a valid table; write nothing.
+
+        :meth:`save` does not call this; call it before a save when wanted.
 
         Raises:
             InvalidLibraryTableError: the current source is not a valid table.
@@ -257,55 +267,46 @@ class LibraryTable:
         self._check_open()
         return self._source.encode("utf-8")
 
-    def save(self, *, overwrite: bool = False) -> None:
-        """Write this file only; failures keep pending changes for retry.
+    def save(self) -> None:
+        """Write this file only, and check nothing; failures keep pending changes.
 
         A table that did not exist when opened is created. An existing clean
-        table writes nothing. A changed table runs :meth:`validate`, then
-        replaces the file atomically. If the disk file is not the file that
-        was read, raise :class:`LibraryTableConflictError` and write nothing,
-        unless *overwrite* is true (ADR 0009). No backup is made.
+        table writes nothing. A changed table replaces the file whole and
+        atomically. The save runs no :meth:`validate` and does not compare
+        the disk file with the file that was read (ADR 0010): use
+        :meth:`changed_on_disk` and :meth:`validate` first when wanted. A
+        deleted file is written again. A link, a multiply linked file, or a
+        file with no write permission bits is refused. No backup is made.
         """
         self._check_open()
         if self._fingerprint is not None and not self._modified:
             return
-        self.validate()
         output = self.to_bytes()
-        if self._fingerprint is None:
-            written = _symbol_persist.save_new_source(
-                self._path, output, unsupported_error=InvalidLibraryTableError
-            )
-        else:
-            written = _symbol_persist.save_source(
-                self._path,
-                None if overwrite else self._fingerprint,
-                output,
-                conflict_error=LibraryTableConflictError,
-                unsupported_error=InvalidLibraryTableError,
-                label="Library table",
-            )
+        written = _symbol_persist.write_source(
+            self._path,
+            output,
+            mode=self._mode,
+            unsupported_error=InvalidLibraryTableError,
+            label="Library table",
+        )
         self._fingerprint = _symbol_persist.Fingerprint.of(output, written)
+        self._mode = written.st_mode & 0o7777
         self._modified = False
 
     def save_as(self, path: str | PathLike[str]) -> None:
-        """Save one new file and rebind only on success; never overwrite a destination."""
+        """Save one new file and rebind only on success; never overwrite a destination.
+
+        The source file is not compared with the file that was read; use
+        :meth:`changed_on_disk` for that.
+        """
         self._check_open()
         destination = Path(path).expanduser().absolute()
         self._context._check_rebind(self, destination)
-        mode = 0o600
-        if self._fingerprint is not None:
-            info = _symbol_persist._check_read_baseline(
-                self._path,
-                self._fingerprint,
-                conflict_error=LibraryTableConflictError,
-                label="Library table",
-            )
-            mode = info.st_mode & 0o7777
         output = self.to_bytes()
         written = _symbol_persist.save_new_source(
             destination,
             output,
-            mode=mode,
+            mode=_symbol_persist.current_mode(self._path, self._mode),
             unsupported_error=InvalidLibraryTableError,
         )
         self._context._rebind(self, destination)

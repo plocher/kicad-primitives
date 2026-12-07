@@ -408,8 +408,7 @@ class DirectoryOperationTests(FootprintCase):
         self.assertFalse((self.path / "R_0603_New.kicad_mod").exists())
         self.assertIs(self.library.footprint("R_0603"), live)
         self.assertTrue(live.is_modified)
-        with self.assertRaises(FootprintConflictError):
-            live.save()
+        self.assertTrue(live.changed_on_disk())
         self.assertFalse(any(p.suffix == ".tmp" for p in self.path.iterdir()))
 
     def test_library_under_a_symlinked_parent_binds_to_the_real_path(self) -> None:

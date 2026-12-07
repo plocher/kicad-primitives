@@ -24,7 +24,6 @@ from ._symbol_types import (
     AmbiguousAttributeError,
     AmbiguousPinError,
     AmbiguousSymbolError,
-    FileConflictError,
     InheritanceError,
     InvalidLibraryError,
     LibraryLifecycleError,
@@ -43,7 +42,6 @@ __all__ = [
     "AmbiguousAttributeError",
     "AmbiguousPinError",
     "AmbiguousSymbolError",
-    "FileConflictError",
     "InheritanceError",
     "InvalidLibraryError",
     "KicadCliNotFoundError",
@@ -73,6 +71,7 @@ class SymbolLibrary:
         self._path = path
         self._source = _symbol_parse.read_source(raw)
         self._fingerprint = _symbol_persist.Fingerprint.of(raw, info)
+        self._mode = 0o644 if info is None else info.st_mode & 0o7777
         self._modified = False
         self._closed = False
         self._symbols = tuple(Symbol(self, data) for data in self._source.symbols)
@@ -131,8 +130,38 @@ class SymbolLibrary:
         self._check_open()
         return self._modified
 
+    def changed_on_disk(self) -> bool:
+        """Whether the file on disk changed since this library was opened or saved.
+
+        A ``stat()`` decides first; the file is hashed only when its size is
+        equal and its stamp differs. A missing file counts as changed. This
+        is a query: :meth:`save` does not call it.
+        """
+        self._check_open()
+        return _symbol_persist.changed_on_disk(self._fingerprint, self._path)
+
+    def backup(self) -> Path:
+        """Copy the library file as it is on disk now to KiCad's native ``Foo.bak``.
+
+        KiCad replaces the suffix: ``Foo.kicad_sym`` backs up to ``Foo.bak``
+        in the same directory. The copy holds the bytes on disk, not the
+        in-memory edits. An existing ``Foo.bak`` is replaced atomically.
+        Return the backup path. :meth:`save` does not call this.
+
+        Raises:
+            FileNotFoundError: the library file does not exist.
+            UnsupportedOperationError: the backup would collide with the
+                library, or an existing backup is a link or not a regular,
+                singly linked file.
+            PermissionError: the existing backup has no write permission bits.
+        """
+        self._check_open()
+        return _symbol_persist.backup_source(self._path)
+
     def validate(self) -> None:
         """Check that the current content can be written; write nothing, run no KiCad.
+
+        :meth:`save` does not call this; call it before a save when wanted.
 
         Raises:
             UnsupportedOperationError: the format is read-only.
@@ -314,48 +343,51 @@ class SymbolLibrary:
                 ) from exc
         return out
 
-    def save(self, *, overwrite: bool = False) -> None:
-        """Write this library to its opened path when it has unsaved changes.
+    def save(self) -> None:
+        """Write this library to its path when it has unsaved changes; check nothing.
 
-        A clean save writes nothing. A changed save runs :meth:`validate`,
-        copies the bytes on disk to native ``Foo.bak``, then replaces the
-        regular singly linked source atomically. Output equal to the disk
-        bytes replaces neither file. If the disk file is not the file that was
-        read, raise :class:`FileConflictError` and write nothing, unless
-        *overwrite* is true (ADR 0009). This is not a two-file transaction:
-        a final check/replace race remains possible. OS errors propagate;
-        failed saves keep the edits in memory.
+        A clean library writes nothing. A changed library replaces the file
+        whole and atomically, so a reader sees the old file or the new file.
+        The save runs no :meth:`validate`, makes no backup, and does not
+        compare the disk file with the file that was read (ADR 0010): use
+        :meth:`changed_on_disk`, :meth:`validate`, and :meth:`backup` first
+        when wanted. A deleted file is written again with its old mode. A
+        link, a multiply linked file, or a file with no write permission bits
+        is refused. OS errors propagate; a failed save keeps the edits.
         """
         self._check_open()
         if not self._modified:
             return
-        self.validate()
         output = self.to_bytes()
-        written = _symbol_persist.save_library_source(
-            self._path, None if overwrite else self._fingerprint, output
+        written = _symbol_persist.write_source(
+            self._path, output, mode=self._mode, label="Library"
         )
         self._fingerprint = _symbol_persist.Fingerprint.of(output, written)
+        self._mode = written.st_mode & 0o7777
         self._modified = False
 
     def save_as(self, path: str | PathLike[str]) -> None:
         """Write one new file and rebind only after success, leaving source intact.
 
         Refuse existing destinations, links, and unsafe/missing destination
-        parents. Read-only or readable linked sources may be copied after a
-        source-byte conflict check. A new destination has no prior-file backup.
+        parents, and a read-only format. The source file is not compared with
+        the file that was read; use :meth:`changed_on_disk` for that. A new
+        destination has no prior-file backup.
         """
         self._check_open()
         if self.version != _symbol_parse.WRITE_VERSION:
             raise UnsupportedOperationError(f"Format {self.version} is read-only")
         destination = Path(path).expanduser().absolute()
-        info = _symbol_persist._check_read_baseline(self._path, self._fingerprint)
         output = self.to_bytes()
         written = _symbol_persist.save_new_source(
-            destination, output, mode=info.st_mode & 0o7777
+            destination,
+            output,
+            mode=_symbol_persist.current_mode(self._path, self._mode),
         )
         _registry.rebind(_KIND, self._path, destination, self)
         self._path = destination
         self._fingerprint = _symbol_persist.Fingerprint.of(output, written)
+        self._mode = written.st_mode & 0o7777
         self._modified = False
 
     def discard(self) -> None:

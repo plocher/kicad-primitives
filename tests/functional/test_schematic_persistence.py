@@ -1,9 +1,10 @@
-"""Schematic.save(): the D3 write set and the D4 failure policy (ADR 0011).
+"""Schematic.save(): the ADR 0011 D3 write set over ADR 0010 bare saves.
 
-Only changed sheet files are written, children before parents. Problems found
-before any write stop the save with nothing written. Conflicts are never
-retried or overwritten unless asked. Short-lived errors get one retry at the
-end. Lasting errors stop the save at once.
+Only changed sheet files are written, children before parents. The save runs
+no validate() and no conflict check, and retries nothing. Target problems
+found before any write stop the save with nothing written. A permission or
+short-lived error during a write marks that file failed and the save goes on.
+Lasting errors stop the save at once.
 """
 
 import errno
@@ -77,26 +78,26 @@ class SchematicSaveTests(unittest.TestCase):
         self.assertEqual(self.disk()[self.a_path], before[self.a_path])
         self.assertFalse(self.schematic.is_modified)
 
-    def test_invalid_content_writes_nothing(self) -> None:
+    def test_validate_is_a_separate_call_that_save_does_not_run(self) -> None:
         old = SOURCE.replace(b"R1", b"R3").replace(b"20260306", b"20250114")
         self.b_path.write_bytes(old)
         project = Project.open(self.directory)
         root, _a, b = project.schematic().files
         root.symbol("R1").set_attribute("Value", "1K")
-        # Public edits refuse read-only formats; force the flag to reach the gate.
+        # Public edits refuse read-only formats; force the flag to reach validate.
         object.__setattr__(b, "_modified", True)
         before = self.disk()
         with self.assertRaises(SchematicSaveError) as caught:
             project.schematic().validate()
         self.assertEqual(self.statuses(caught.exception)[self.b_path], "failed")
-        with self.assertRaises(SchematicSaveError) as caught:
-            project.save()
-        self.assertEqual(
-            self.statuses(caught.exception),
-            {self.b_path: "failed", self.root_path: "unsaved"},
-        )
         self.assertEqual(self.disk(), before)
-        self.assertTrue(root.is_modified)
+        with patch.object(
+            SheetFile, "validate", side_effect=AssertionError("hidden validate")
+        ):
+            project.save()
+        self.assertIn(b'"1K"', self.root_path.read_bytes())
+        self.assertEqual(self.b_path.read_bytes(), old)
+        self.assertFalse(project.is_modified)
 
     def test_unwritable_targets_found_before_any_write_write_nothing(self) -> None:
         cases = {
@@ -138,73 +139,58 @@ class SchematicSaveTests(unittest.TestCase):
         self.assertTrue(self.b_path.is_symlink())
         self.assertNotIn(b'"3K"', target.read_bytes())
 
-    def test_conflict_stays_unsaved_unless_overwrite_is_asked(self) -> None:
+    def test_save_writes_over_external_changes_and_the_check_is_separate(
+        self,
+    ) -> None:
         self.edit_all()
         foreign = self.a_path.read_bytes() + b"\n"
         self.a_path.write_bytes(foreign)
-        with self.assertRaises(SchematicSaveError) as caught:
-            self.schematic.save()
-        self.assertEqual(
-            self.statuses(caught.exception),
-            {
-                self.a_path: "conflict",
-                self.b_path: "written",
-                self.root_path: "written",
-            },
-        )
-        self.assertEqual(self.a_path.read_bytes(), foreign)
-        self.assertTrue(self.a.is_modified)
-        self.schematic.save(overwrite=True)
+        self.assertTrue(self.a.changed_on_disk())
+        self.assertFalse(self.b.changed_on_disk())
+        self.schematic.save()
         self.assertIn(b'"2K"', self.a_path.read_bytes())
+        self.assertNotEqual(self.a_path.read_bytes(), foreign)
         self.assertFalse(self.schematic.is_modified)
+        self.assertFalse(self.a.changed_on_disk())
 
-    def test_short_lived_error_is_retried_once_at_the_end(self) -> None:
-        self.edit_all()
-        real_replace = os.replace
-        failures = {"left": 1}
+    def test_deleted_sheet_file_is_written_again(self) -> None:
+        self.a_path.chmod(0o640)
+        project = Project.open(self.directory)
+        _root, a, _b = project.schematic().files
+        a.symbol("R2").set_attribute("Value", "2K")
+        self.a_path.unlink()
+        project.save()
+        self.assertIn(b'"2K"', self.a_path.read_bytes())
+        self.assertEqual(stat.S_IMODE(self.a_path.stat().st_mode), 0o640)
 
-        def busy_once(source: Path, target: Path) -> None:
-            if Path(target) == self.a_path and failures["left"]:
-                failures["left"] -= 1
-                raise BlockingIOError(errno.EAGAIN, "busy")
-            real_replace(source, target)
-
-        with (
-            patch("kicad_primitives._symbol_persist.os.replace", side_effect=busy_once),
-            patch("kicad_primitives._schematic_save.time.sleep") as sleep,
-        ):
-            self.schematic.save()
-        sleep.assert_called_once()
-        self.assertFalse(self.schematic.is_modified)
-        self.assertEqual(list(self.directory.rglob(".*.tmp")), [])
-
-    def test_short_lived_error_that_persists_is_reported_after_one_retry(
+    def test_short_lived_error_is_reported_without_retry_and_the_save_goes_on(
         self,
     ) -> None:
         self.edit_all()
         real_replace = os.replace
         calls: list[Path] = []
 
-        def always_busy(source: Path, target: Path) -> None:
+        def busy(source: Path, target: Path) -> None:
             calls.append(Path(target))
             if Path(target) == self.a_path:
-                raise InterruptedError(errno.EINTR, "interrupted")
+                raise BlockingIOError(errno.EAGAIN, "busy")
             real_replace(source, target)
 
         with (
-            patch(
-                "kicad_primitives._symbol_persist.os.replace", side_effect=always_busy
-            ),
-            patch("kicad_primitives._schematic_save.time.sleep"),
+            patch("kicad_primitives._symbol_persist.os.replace", side_effect=busy),
             self.assertRaises(SchematicSaveError) as caught,
         ):
             self.schematic.save()
-        self.assertEqual(calls.count(self.a_path), 2)
+        self.assertEqual(calls.count(self.a_path), 1)
         self.assertEqual(
             self.statuses(caught.exception),
             {self.a_path: "failed", self.b_path: "written", self.root_path: "written"},
         )
         self.assertTrue(self.a.is_modified)
+        self.assertEqual(list(self.directory.rglob(".*.tmp")), [])
+        self.schematic.save()  # A later save writes only what is still unsaved.
+        self.assertFalse(self.schematic.is_modified)
+        self.assertIn(b'"2K"', self.a_path.read_bytes())
 
     def test_permission_change_during_write_is_reported_without_retry(self) -> None:
         self.edit_all()

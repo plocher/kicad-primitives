@@ -3,8 +3,9 @@
 A ``.pretty`` library is a directory of independent ``.kicad_mod`` files.
 ``FootprintLibrary`` is the directory: a cached table of contents with an
 explicit ``refresh()``, immediate directory operations, and a close decision
-over its open footprints. ``Footprint`` is one file with the full lifecycle:
-open, read, modify, validate, write, close (ADR 0009).
+over its open footprints. ``Footprint`` is one file: open, read, modify, and
+a bare save; ``validate()`` and ``changed_on_disk()`` are separate calls
+(ADR 0010).
 """
 
 from __future__ import annotations
@@ -74,13 +75,17 @@ class Footprint:
     """One ``.kicad_mod`` file, opened through its library, with explicit persistence."""
 
     def __init__(
-        self, library: FootprintLibrary | None, path: Path, raw: bytes
+        self,
+        library: FootprintLibrary | None,
+        path: Path,
+        raw: bytes,
+        info: os.stat_result,
     ) -> None:
         self._library = library
         self._path = path
         self._source = _footprint_parse.read_source(raw)
-        self._fingerprint = Fingerprint.of(raw)
-        self._mode = stat.S_IMODE(path.stat().st_mode)
+        self._fingerprint = Fingerprint.of(raw, info)
+        self._mode = stat.S_IMODE(info.st_mode)
         self._modified = False
         self._closed = False
         self._deleted = False
@@ -238,7 +243,8 @@ class Footprint:
         cannot be encoded, ``PermissionError`` for a destination or directory
         without write permission, and other ``OSError`` subclasses for a
         missing or symlinked destination directory. It does not compare
-        content with the file on disk; that is ``save()``'s conflict check.
+        content with the file on disk; that is :meth:`changed_on_disk`.
+        :meth:`save` does not call this; call it before a save when wanted.
         """
         self._check_open()
         _footprint_parse.require_writeable(self._source.version)
@@ -247,34 +253,38 @@ class Footprint:
         target = self._path if destination is None else Path(destination).absolute()
         _check_destination(target)
 
-    def save(self, *, overwrite: bool = False) -> None:
-        """Write this footprint to its path under the ADR 0009 write promises.
+    def changed_on_disk(self) -> bool:
+        """Whether the file on disk changed since this footprint was opened or saved.
 
-        Runs :meth:`validate` first. Refuses when the file on disk is not the
-        file this footprint read or last wrote, raising
-        ``FootprintConflictError``; ``overwrite=True`` is the explicit way
-        through and writes over whatever is there (or creates the file).
-        The write is a same-directory temporary file renamed into place; a
-        failure leaves the original untouched and the edits in memory.
-        KiCad writes no backup for a footprint, and neither does this.
+        A ``stat()`` decides first; the file is hashed only when its size is
+        equal and its stamp differs. A missing file counts as changed. This
+        is a query: :meth:`save` does not call it.
         """
-        self.validate()
+        self._check_open()
+        return _symbol_persist.changed_on_disk(self._fingerprint, self._path)
+
+    def save(self) -> None:
+        """Write this footprint to its path when it has unsaved changes; check nothing.
+
+        A clean footprint writes nothing. A changed footprint replaces the
+        file whole: a same-directory temporary file renamed into place, so a
+        failure leaves the original untouched and the edits in memory. The
+        save runs no :meth:`validate` and does not compare the disk file
+        with the file that was read (ADR 0010): use :meth:`changed_on_disk`
+        and :meth:`validate` first when wanted. A deleted file is written
+        again with its old mode. A link, a multiply linked file, or a file
+        with no write permission bits is refused. KiCad writes no backup for
+        a footprint, and neither does this.
+        """
+        self._check_open()
+        if not self._modified:
+            return
         output = self.to_bytes()
-        if overwrite and not self._path.exists():
-            written = _symbol_persist.save_new_source(
-                self._path,
-                output,
-                mode=self._mode,
-            )
-        else:
-            written = _symbol_persist.save_source(
-                self._path,
-                None if overwrite else self._fingerprint,
-                output,
-                conflict_error=FootprintConflictError,
-                label="Footprint",
-            )
+        written = _symbol_persist.write_source(
+            self._path, output, mode=self._mode, label="Footprint"
+        )
         self._fingerprint = Fingerprint.of(output, written)
+        self._mode = stat.S_IMODE(written.st_mode)
         self._modified = False
 
     def save_as(self, path: str | PathLike[str], *, overwrite: bool = False) -> None:
@@ -312,12 +322,8 @@ class Footprint:
             )
         output = source.document.render().encode("utf-8")
         if overwrite and destination.exists():
-            written = _symbol_persist.save_source(
-                destination,
-                None,
-                output,
-                conflict_error=FootprintConflictError,
-                label="Footprint",
+            written = _symbol_persist.write_source(
+                destination, output, mode=self._mode, label="Footprint"
             )
         else:
             written = _symbol_persist.save_new_source(
@@ -581,8 +587,8 @@ class FootprintLibrary:
         """Rescan the directory and re-parse files whose size, mtime, or inode changed.
 
         New files appear, deleted files disappear, changed files are read
-        again. Open footprints are not touched; their write promises still
-        hold against the file on disk.
+        again. Open footprints are not touched; :meth:`Footprint.changed_on_disk`
+        still compares each with the file it read or last wrote.
         """
         self._check_open()
         self._scan()
@@ -595,10 +601,11 @@ class FootprintLibrary:
             return live
         path = self._file(name)
         try:
+            info = path.stat()  # Before the read, so the stamp is never newer.
             raw = path.read_bytes()
         except FileNotFoundError as exc:
             raise KeyError(name) from exc
-        footprint = Footprint(self, path, raw)
+        footprint = Footprint(self, path, raw, info)
         self._open[name] = footprint
         return footprint
 
