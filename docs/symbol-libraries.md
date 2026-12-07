@@ -14,7 +14,7 @@ Released donor dependencies wait for `1.0.0` on public PyPI ([ADR 0005](adr/0005
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** open by path or registered nickname, with one object per open library; declared and effective (inherited) inspection; attribute set, add, and delete; pin add, set, and delete; `ensure_body`; rectangle and body-text add, set, and delete; symbol create, rename, delete, copy, and cross-library copy; SVG export; `validate()`; `save()` with native `.bak` and `overwrite`; `save_as()`, `discard()`, and `close()`.
+- **Supported:** open by path or registered nickname, with one object per open library; declared and effective (inherited) inspection; attribute set, add, and delete; pin add, set, and delete; `ensure_body`; rectangle and body-text add, set, and delete; symbol create, rename, delete, copy, and cross-library copy; SVG export; `validate()`; bare `save()`; `changed_on_disk()`; native `.bak` `backup()`; `save_as()`, `discard()`, and `close()`.
 - **Defined, explicit failure:** writes to formats other than `20251024`; effective resolution of derived symbols with their own bodies, missing parents, or cycles; deleting a symbol that another symbol extends; cross-library copy before its parent exists in the destination; ambiguous symbol, attribute, or pin identities.
 - **Deferred past 1.0:** unit split and restructure; stroke, fill, text effects, and other graphic primitives; library discovery roots on this surface (use `find_libraries` on [tables.md](tables.md)).
 
@@ -111,7 +111,11 @@ other.copy_symbol_from(library, "Part", "Imported")  # parent must exist if exte
 library.rename_symbol("PartCopy", "Part2")
 library.delete_symbol("Empty")
 preview = library.to_bytes()  # No disk write.
-library.save()               # Explicit write to the opened path.
+library.validate()           # Optional: content can be written. No write, no KiCad.
+if library.changed_on_disk():  # Optional: someone else wrote the file.
+    raise RuntimeError("changed on disk")
+library.backup()             # Optional: copy the disk bytes to Example.bak.
+library.save()               # Bare write to the opened path. Checks nothing.
 library.close()              # Clean now, so no write. A dirty close saves first.
 other.discard()              # Abandon the unsaved Other import and exit.
 ```
@@ -191,7 +195,7 @@ Replacement values must be strings without NUL and must encode as UTF-8.
 The library keeps a fingerprint of what it read, not a copy of the bytes: size, a stat stamp (device, inode, modification time), and a content hash. A check stats the file first; a different size is a change, the same size and stamp are no change, and only otherwise is the file read and hashed.
 `validate()` checks that the current content can be written; it writes nothing and runs no KiCad.
 `close()` on a clean library writes nothing. Open then close never writes and never fails.
-`close()` on a dirty library runs `save()`, with its backup and conflict safeguards, then exits.
+`close()` on a dirty library runs the bare `save()`, then exits. It makes no backup and runs no check.
 If that save fails, `close()` raises the save error. The library stays open with its pending changes.
 Then retry, `save_as()` elsewhere, or `discard()`.
 
@@ -209,35 +213,49 @@ with SymbolLibrary.open("Example.kicad_sym") as library:
 # An exception inside the block: discard(), nothing written.
 ```
 
-### Same-location save and native backup
+### Same-location save
 
-A clean `save()` writes nothing and checks nothing, whatever the format.
-A changed `save()` runs `validate()`, then compares the disk file with the fingerprint.
-External changes or deletion raise `FileConflictError` and write nothing.
-`save(overwrite=True)` is the explicit way through a conflict (ADR 0009).
-Output equal to the disk bytes performs no replacement.
+`save()` writes the file and checks nothing ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D3).
+A clean `save()` writes nothing, whatever the format.
+A changed `save()` replaces the whole file. It runs no `validate()`, makes no backup, and does not compare the disk file with the file that was read.
+A change that another writer made after the load is replaced. A file that was deleted after the load is written again with its old permission mode.
+Use the separate calls below before `save()` when you want their protection.
 
-Changed saves use a same-directory temporary file, preserve permission mode, flush/fsync output, recheck the disk bytes, and atomically replace the original.
-Before that replacement, changed symbol libraries copy the bytes on disk to native `Foo.bak` (native backups from disk, ADR 0009).
-The backup replaces the extension. It does not append `.bak` to `Foo.kicad_sym`.
-Exact no-op saves replace neither source nor backup.
-Backup links, multiply linked files, unwritable targets, and source/backup collisions fail before the original write.
-Backup failure aborts the original save.
-The [ADR 0008 native source record](adr/0008-artifact-objects-and-explicit-persistence.md#native-single-file-symbol-backup) pins the KiCad 10.0.1 behavior.
-
-When the source replacement fails, recovery restores the prior backup or removes the new backup only if its installed identity/version is unchanged.
-Recovery never overwrites or deletes a concurrent third-party backup version.
-If safe recovery cannot complete, `FileConflictError` identifies any retained `.recovery.*.tmp` prior-backup file.
-Keep that file for manual reconciliation. This is not a crash-atomic two-file transaction.
-Same-location `save()` refuses symlinks and multiply linked files.
+Changed saves use a same-directory temporary dotfile with a `.tmp` suffix, flush and fsync it, and atomically rename it over the original. A reader sees the old file or the new file. The permission mode is kept.
+Same-location `save()` refuses symlinks, multiply linked files, and files with no write permission bits.
 They remain readable and can be forked with `save_as()`.
-The writer does not bypass a source file with no write permission bits.
 This preserves permission mode, not every platform-specific ACL, extended attribute, ownership detail, or inode identity.
 
 OS errors propagate. A failed save leaves edits in memory for inspection and retry; the fingerprint advances only on success.
-These are optimistic single-file safeguards, not a filesystem transaction, crash-durability guarantee, or lock/session protocol.
-There is still a final check/replace race with an arbitrary external writer.
+These are single-file write promises, not a filesystem transaction, crash-durability guarantee, or lock/session protocol.
 Do not save concurrently with KiCad's symbol editor or another writer.
+
+### Changed on disk, validate, and native backup
+
+`changed_on_disk()` returns `True` when the file on disk is not the file that was read or last written, and `False` otherwise.
+It stats the file first and hashes it only when the size is equal and the stamp differs. A missing file counts as changed.
+`save()` and `save_as()` refresh the fingerprint.
+
+`validate()` checks that the current content can be written. It writes nothing and runs no KiCad.
+
+`backup()` copies the library file as it is on disk now to KiCad's native `Foo.bak` and returns that path.
+The backup replaces the extension. It does not append `.bak` to `Foo.kicad_sym`.
+It copies the bytes on disk, not the edits in memory, so call it before `save()` to keep the previous file.
+An existing `Foo.bak` is replaced atomically. A missing library raises `FileNotFoundError`.
+A backup that is a link, a multiply linked or non-regular file, or the library itself raises `UnsupportedOperationError`; one with no write permission bits raises `PermissionError`. Nothing is written then.
+The [ADR 0008 native source record](adr/0008-artifact-objects-and-explicit-persistence.md#native-single-file-symbol-backup) pins the KiCad 10.0.1 behavior.
+
+A client that wants the earlier safe save writes the sequence itself:
+
+```python
+library.validate()
+if library.changed_on_disk():
+    raise RuntimeError(f"{library.path} changed on disk")
+library.backup()
+library.save()
+```
+
+There is still a race between the check and the write with an arbitrary external writer.
 
 ### Safe single-file save-as
 `save_as(path)` writes one new destination, then rebinds the existing artifact and handles only after success.
@@ -247,18 +265,17 @@ Its existing parent directories must not be symlinks, and its destination direct
 No parent directories are created. Use a canonical destination directory.
 
 Save-as can fork a read-only library or readable linked source because it does not overwrite that source.
-It still checks the source against the fingerprint and rejects external changes or deletion without refreshing pending content.
+It does not compare the source with the fingerprint; use `changed_on_disk()` for that. A read-only format is refused.
 A failed save-as retains the prior path, fingerprint, and pending changes.
-A new destination needs no backup. A subsequent changed `save()` there creates its own `.bak`.
+Save-as makes no backup.
 `Project.backup()` is separate from this single-file operation.
 Bounded Project save-as is a separate operation; Git `.history` support remains deferred.
 
 Errors exported from `kicad_primitives.symbols`:
 - `InvalidLibraryError`: invalid syntax or required structure.
-- `UnsupportedOperationError`: unsupported format/operation, duplicate `add_attribute` / `add_pin` identity, or unsafe replacement target.
+- `UnsupportedOperationError`: unsupported format/operation, duplicate `add_attribute` / `add_pin` identity, or unsafe replacement or backup target.
 - `AmbiguousSymbolError` / `AmbiguousAttributeError` / `AmbiguousPinError`: non-unique identity.
 - `InheritanceError`: effective definition cannot be established.
-- `FileConflictError`: opened file changed or disappeared.
 - `StaleSymbolError`: an editable symbol, body, pin, rectangle, or text no longer belongs to live source.
 - `LibraryLifecycleError`: closed or discarded library.
 - `KicadCliNotFoundError`: `export_svgs` could not resolve `kicad-cli`.
