@@ -1,8 +1,8 @@
-"""Footprint edits and persistence under the ADR 0009 write promises.
+"""Footprint edits and persistence under the ADR 0010 bare save.
 
 Edits replace only the nodes they mean to. ``validate()`` runs no KiCad and
-writes nothing. ``save()`` refuses a changed file unless ``overwrite=True``,
-writes no partial file, no stray KiCad file, and no backup.
+writes nothing. ``save()`` checks nothing; it writes no partial file, no stray
+KiCad file, and no backup. ``changed_on_disk()`` is the separate check.
 """
 
 import os
@@ -15,7 +15,6 @@ from unittest.mock import patch
 
 from kicad_primitives.footprints import (
     AmbiguousFootprintAttributeError,
-    FootprintConflictError,
     FootprintLibrary,
     FootprintLifecycleError,
     UnsupportedOperationError,
@@ -171,7 +170,6 @@ class AttributeEditTests(PersistenceCase):
             lambda: legacy.add_attribute("Note", "x"),
             lambda: legacy.delete_attribute("Value"),
             legacy.validate,
-            legacy.save,
             lambda: legacy.save_as(self.path / "LegacyCopy.kicad_mod"),
         ):
             with self.assertRaises(UnsupportedOperationError):
@@ -179,6 +177,7 @@ class AttributeEditTests(PersistenceCase):
         self.assertEqual(legacy.to_bytes(), raw)
         self.assertFalse(legacy.is_modified)
         self.assertFalse((self.path / "LegacyCopy.kicad_mod").exists())
+        legacy.save()  # clean: an unmodifiable model has nothing to write
         legacy.close()  # clean close of a read-only file writes nothing
         self.assertEqual((self.path / "Legacy.kicad_mod").read_bytes(), raw)
 
@@ -226,36 +225,32 @@ class SaveTests(PersistenceCase):
         footprint.save()
         self.assertEqual(self.file.stat().st_ino, inode)
 
-    def test_external_change_conflicts_and_overwrite_is_the_way_through(self) -> None:
+    def test_bare_save_writes_over_an_external_change(self) -> None:
         footprint = self.library.footprint("R_0603")
         footprint.set_attribute("Value", "mine")
+        self.assertFalse(footprint.changed_on_disk())
         foreign = self.original.replace(b'(tags "resistor 0603")', b'(tags "theirs")')
         self.file.write_bytes(foreign)
-        with self.assertRaises(FootprintConflictError) as raised:
+        self.assertTrue(footprint.changed_on_disk())
+        with patch.object(
+            type(footprint), "validate", side_effect=AssertionError("hidden validate")
+        ):
             footprint.save()
-        self.assertIn(str(self.file), str(raised.exception))
-        self.assertEqual(self.file.read_bytes(), foreign)
-        self.assertTrue(footprint.is_modified)
-        with self.assertRaises(FootprintConflictError):
-            footprint.close()
-        self.assertFalse(footprint.is_closed)
-        footprint.save(overwrite=True)
         self.assertEqual(self.file.read_bytes(), footprint.to_bytes())
         self.assertIn(b'"Value" "mine"', self.file.read_bytes())
         self.assertNotIn(b"theirs", self.file.read_bytes())
         self.assertFalse(footprint.is_modified)
-        footprint.set_attribute("Value", "again")
-        footprint.save()  # the overwrite advanced the fingerprint
+        self.assertFalse(footprint.changed_on_disk())
 
-    def test_deleted_file_conflicts_and_overwrite_recreates(self) -> None:
+    def test_deleted_file_is_written_again_with_its_old_mode(self) -> None:
+        self.file.chmod(0o640)
         footprint = self.library.footprint("R_0603")
         footprint.set_attribute("Value", "mine")
         self.file.unlink()
-        with self.assertRaises(FootprintConflictError):
-            footprint.save()
-        self.assertFalse(self.file.exists())
-        footprint.save(overwrite=True)
+        self.assertTrue(footprint.changed_on_disk())
+        footprint.save()
         self.assertEqual(self.file.read_bytes(), footprint.to_bytes())
+        self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o640)
 
     def test_failed_write_leaves_original_and_no_stray_files(self) -> None:
         footprint = self.library.footprint("R_0603")
@@ -286,8 +281,6 @@ class SaveTests(PersistenceCase):
             linked.validate()
         with self.assertRaises(UnsupportedOperationError):
             linked.save()
-        with self.assertRaises(UnsupportedOperationError):
-            linked.save(overwrite=True)
         self.assertEqual(self.file.read_bytes(), self.original)
         self.file.chmod(0o444)
         self.addCleanup(self.file.chmod, 0o644)
@@ -493,15 +486,20 @@ class CloseTests(PersistenceCase):
     def test_library_close_save_failure_keeps_library_open(self) -> None:
         a = self.library.footprint("R_0603")
         a.set_attribute("Value", "a")
-        self.file.write_bytes(self.original.replace(b"resistor", b"foreign"))
-        with self.assertRaises(FootprintConflictError):
+        with (
+            patch(
+                "kicad_primitives._symbol_persist.os.replace",
+                side_effect=OSError("failed"),
+            ),
+            self.assertRaises(OSError),
+        ):
             self.library.close()
         self.assertFalse(self.library.is_closed)
         self.assertFalse(a.is_closed)
         self.assertTrue(a.is_modified)
-        a.save(overwrite=True)
         self.library.close()
         self.assertTrue(self.library.is_closed)
+        self.assertIn(b'"Value" "a"', self.file.read_bytes())
 
     def test_library_on_close_discard_and_raise(self) -> None:
         self.library.discard()

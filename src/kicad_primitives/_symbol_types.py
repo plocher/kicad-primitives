@@ -37,10 +37,6 @@ class InheritanceError(SymbolLibraryError, ValueError):
     """An effective definition cannot be established safely."""
 
 
-class FileConflictError(SymbolLibraryError, RuntimeError):
-    """The opened file has changed since the last successful read/save."""
-
-
 class LibraryLifecycleError(SymbolLibraryError, RuntimeError):
     """A library or one of its handles is closed, discarded, or stale."""
 

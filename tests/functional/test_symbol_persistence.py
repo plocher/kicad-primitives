@@ -8,7 +8,6 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from kicad_primitives.symbols import (
-    FileConflictError,
     SymbolLibrary,
     UnsupportedOperationError,
 )
@@ -24,7 +23,8 @@ class PersistenceTests(unittest.TestCase):
         self.path.write_bytes(ORIGINAL)
         self.library = SymbolLibrary.open(self.path)
 
-    def test_external_change_conflicts_for_a_changed_save_only(self) -> None:
+    def test_bare_save_writes_over_an_external_change(self) -> None:
+        """ADR 0010 D3: save checks nothing; a clean model writes nothing."""
         self.library.discard()
         for edit in (False, True):
             with self.subTest(edit=edit):
@@ -34,33 +34,65 @@ class PersistenceTests(unittest.TestCase):
                     library.symbol("A").set_attribute("Note", "mine")
                 foreign = ORIGINAL.replace(b'"old"', b'"someone else"')
                 self.path.write_bytes(foreign)
-                if edit:
-                    with self.assertRaises(FileConflictError):
-                        library.save()
-                else:
-                    library.save()  # A clean save writes nothing.
-                self.assertEqual(self.path.read_bytes(), foreign)
+                library.save()
+                expected = ORIGINAL.replace(b'"old"', b'"mine"') if edit else foreign
+                self.assertEqual(self.path.read_bytes(), expected)
+                self.assertFalse(self.path.with_suffix(".bak").exists())
                 library.discard()
 
-    def test_flag_overwrite_validate_and_backup_from_disk(self) -> None:
-        """ADR 0011 D9: flag-based is_modified, fingerprint, overwrite, validate."""
+    def test_changed_on_disk_is_a_separate_query_refreshed_by_save(self) -> None:
+        self.assertFalse(self.library.changed_on_disk())
+        foreign = ORIGINAL.replace(b'"old"', b'"other"')
+        self.path.write_bytes(foreign)
+        self.assertTrue(self.library.changed_on_disk())
+        self.library.symbol("A").set_attribute("Note", "mine")
+        self.library.save()
+        self.assertFalse(self.library.changed_on_disk())
+        self.path.unlink()
+        self.assertTrue(self.library.changed_on_disk())
+
+    def test_save_runs_no_validate_and_validate_is_public(self) -> None:
         symbol = self.library.symbol("A")
         symbol.set_attribute("Note", "mine")
         symbol.set_attribute("Note", "old")
         self.assertEqual(self.library.to_bytes(), ORIGINAL)
         self.assertTrue(self.library.is_modified)
         self.library.validate()
-        symbol.set_attribute("Note", "mine")
+        with patch.object(
+            SymbolLibrary, "validate", side_effect=AssertionError("hidden validate")
+        ):
+            self.library.save()
+        self.assertFalse(self.library.is_modified)
+
+    def test_backup_copies_the_disk_bytes_to_native_bak(self) -> None:
+        backup = self.path.with_suffix(".bak")
+        self.library.symbol("A").set_attribute("Note", "mine")
         foreign = ORIGINAL.replace(b'"old"', b'"someone else"')
         self.path.write_bytes(foreign)
-        with self.assertRaises(FileConflictError):
-            self.library.save()
-        self.assertEqual(self.path.read_bytes(), foreign)
-        self.library.save(overwrite=True)
-        self.assertIn(b'"mine"', self.path.read_bytes())
-        # The native backup holds the bytes that were on disk, not a stored copy.
-        self.assertEqual(self.path.with_suffix(".bak").read_bytes(), foreign)
-        self.assertFalse(self.library.is_modified)
+        self.assertEqual(self.library.backup(), backup.resolve())
+        # The backup holds the bytes on disk, not the edits in memory.
+        self.assertEqual(backup.read_bytes(), foreign)
+        self.assertFalse(self.path.with_name(self.path.name + ".bak").exists())
+        self.library.save()
+        self.assertEqual(backup.read_bytes(), foreign)  # save makes no backup
+        self.library.backup()  # an existing backup is replaced
+        self.assertEqual(backup.read_bytes(), self.path.read_bytes())
+        self.path.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.library.backup()
+
+    def test_backup_refuses_unsafe_existing_backups(self) -> None:
+        backup = self.path.with_suffix(".bak")
+        backup.symlink_to(self.path.with_name("elsewhere"))
+        with self.assertRaises(UnsupportedOperationError):
+            self.library.backup()
+        backup.unlink()
+        backup.write_bytes(b"old backup")
+        backup.chmod(0o444)
+        self.addCleanup(backup.chmod, 0o644)
+        with self.assertRaises(PermissionError):
+            self.library.backup()
+        self.assertEqual(backup.read_bytes(), b"old backup")
 
     def test_mode_is_preserved_and_baseline_updates_after_save(self) -> None:
         self.path.chmod(0o640)
@@ -102,12 +134,16 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), ORIGINAL)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
-    def test_deleted_file_is_a_conflict_not_implicit_recreation(self) -> None:
-        self.library.symbol("A").set_attribute("Note", "new")
+    def test_deleted_file_is_written_again_with_its_old_mode(self) -> None:
+        self.path.chmod(0o640)
+        self.library.discard()
+        library = SymbolLibrary.open(self.path)
+        library.symbol("A").set_attribute("Note", "new")
         self.path.unlink()
-        with self.assertRaises(FileConflictError):
-            self.library.save()
-        self.assertFalse(self.path.exists())
+        library.save()
+        self.assertEqual(self.path.read_bytes(), ORIGINAL.replace(b'"old"', b'"new"'))
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640)
+        library.discard()
 
     def test_links_are_readable_but_not_replaced(self) -> None:
         self.library.discard()

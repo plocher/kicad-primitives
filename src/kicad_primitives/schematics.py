@@ -6,6 +6,7 @@ Parsing uses the private lossless S-expression foundation (ADR 0003).
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from math import isfinite
@@ -110,16 +111,15 @@ class SchematicLifecycleError(RuntimeError):
     """A sheet file is closed or discarded."""
 
 
-SheetSaveStatus = Literal["written", "conflict", "failed", "unsaved"]
+SheetSaveStatus = Literal["written", "failed", "unsaved"]
 
 
 @dataclass(frozen=True)
 class SheetSaveResult:
-    """What :meth:`Schematic.save` did with one changed sheet file.
+    """What :meth:`Schematic.save` or :meth:`Schematic.validate` found for one file.
 
-    ``written``: saved. ``conflict``: the disk file is not the file read; not
-    written. ``failed``: an error stopped this file; ``reason`` says which.
-    ``unsaved``: not attempted, because the save stopped first.
+    ``written``: saved. ``failed``: an error stopped this file; ``reason``
+    says which. ``unsaved``: not attempted, because the save stopped first.
     """
 
     path: Path
@@ -131,8 +131,8 @@ class SchematicSaveError(SchematicError):
     """``Schematic.save()`` did not write every changed sheet file.
 
     ``results`` lists each changed sheet file, children before parents, as
-    written, conflict, failed, or unsaved, with the reason. Written files
-    are saved; all others keep their unsaved changes.
+    written, failed, or unsaved, with the reason. Written files are saved;
+    all others keep their unsaved changes.
     """
 
     def __init__(self, message: str, results: tuple[SheetSaveResult, ...]) -> None:
@@ -366,6 +366,7 @@ class SheetFile:
     _fingerprint: Fingerprint | None = field(
         default=None, init=False, repr=False, compare=False
     )
+    _mode: int = field(default=0o644, init=False, repr=False, compare=False)
     _modified: bool = field(default=False, init=False, repr=False, compare=False)
     _closed: bool = field(default=False, init=False, repr=False, compare=False)
 
@@ -391,8 +392,20 @@ class SheetFile:
         """Whether this sheet file exited through close or discard."""
         return self._closed or (self._project is not None and self._project.is_closed)
 
+    def changed_on_disk(self) -> bool:
+        """Whether the file on disk changed since this sheet file was read or saved.
+
+        A ``stat()`` decides first; the file is hashed only when its size is
+        equal and its stamp differs (ADR 0011 D6). A missing file counts as
+        changed. This is a query: :meth:`save` does not call it.
+        """
+        self._check_open()
+        return _symbol_persist.changed_on_disk(self._fingerprint, self.path)
+
     def validate(self) -> None:
         """Check that the current content can be written; write nothing, run no KiCad.
+
+        :meth:`save` does not call this; call it before a save when wanted.
 
         Raises:
             UnsupportedSchematicOperationError: the format is read-only.
@@ -409,25 +422,25 @@ class SheetFile:
         except (ParseError, RecursionError) as exc:
             raise InvalidSchematicError(f"Invalid sheet file source: {exc}") from exc
 
-    def save(self, *, overwrite: bool = False) -> None:
-        """Write this file to its opened location when it has unsaved changes.
+    def save(self) -> None:
+        """Write this file to its location when it has unsaved changes; check nothing.
 
-        A clean save writes nothing. A changed save runs :meth:`validate`,
-        then replaces the file atomically. It runs no KiCad, makes no backup,
-        and checks no lock. If the disk file is not the file that was read,
-        raise :class:`SchematicConflictError` and write nothing, unless
-        *overwrite* is true (ADR 0009). Failures keep the unsaved changes.
+        A clean save writes nothing. A changed save replaces the file whole
+        and atomically. It runs no :meth:`validate`, no KiCad, makes no
+        backup, checks no lock, and does not compare the disk file with the
+        file that was read (ADR 0010): use :meth:`changed_on_disk` and
+        :meth:`validate` first when wanted. A deleted file is written again
+        with its old mode. A link, a multiply linked file, or a file with no
+        write permission bits is refused. Failures keep the unsaved changes.
         """
         self._check_open()
         if not self._modified:
             return
-        self.validate()
         output = self.to_bytes()
-        written = _symbol_persist.save_source(
+        written = _symbol_persist.write_source(
             self.path,
-            None if overwrite else self._fingerprint,
             output,
-            conflict_error=SchematicConflictError,
+            mode=self._mode,
             unsupported_error=UnsupportedSchematicOperationError,
             label="Sheet file",
         )
@@ -436,6 +449,8 @@ class SheetFile:
     def _mark_saved(self, output: bytes, info: os.stat_result | None = None) -> None:
         """Record that *output* (stat *info*, when known) is now the disk content."""
         object.__setattr__(self, "_fingerprint", Fingerprint.of(output, info))
+        if info is not None:
+            object.__setattr__(self, "_mode", stat.S_IMODE(info.st_mode))
         object.__setattr__(self, "_modified", self.to_bytes() != output)
 
     def revert(self) -> None:
@@ -462,6 +477,7 @@ class SheetFile:
             ):
                 raise SchematicConflictError(f"Sheet file changed on disk: {self.path}")
         self._adopt(_parse_sheet_file(self.path, raw), Fingerprint.of(raw, info))
+        object.__setattr__(self, "_mode", stat.S_IMODE(info.st_mode))
 
     def _adopt(self, fresh: SheetFile, fingerprint: Fingerprint) -> None:
         """Replace content with *fresh*, read from *raw*; invalidate old handles."""
@@ -780,6 +796,8 @@ class Schematic:
     def validate(self) -> None:
         """Run the content checks on every changed sheet file; write nothing.
 
+        :meth:`save` does not call this; call it before a save when wanted.
+
         Raises:
             SchematicSaveError: some changed sheet files have invalid content
                 or a read-only format. ``results`` names them.
@@ -789,20 +807,24 @@ class Schematic:
 
         _schematic_save.validate(self)
 
-    def save(self, *, overwrite: bool = False) -> None:
+    def save(self) -> None:
         """Write the sheet files that have unsaved changes; touch no others.
 
         This deviates from KiCad on purpose (ADR 0011 D3): KiCad rewrites
         every sheet file. A clean save writes nothing. Child sheet files are
-        written before their parents. The save runs no KiCad, makes no
-        backup, and checks no lock.
+        written before their parents, each with the bare
+        :meth:`SheetFile.save`. The save runs no :meth:`validate`, no KiCad,
+        makes no backup, checks no lock, and does not compare disk files
+        with the files that were read (ADR 0010): use
+        :meth:`SheetFile.changed_on_disk` and :meth:`validate` first when
+        wanted.
 
-        Failure policy (ADR 0011 D4): invalid content, an unwritable target,
-        or missing permissions found before any write stop the save with
-        nothing written. A conflict (the disk file is not the file read)
-        leaves that sheet unsaved and is never retried; *overwrite* is the
-        explicit way through. A short-lived system error is retried once at
-        the end. A lasting or unknown system error stops the save at once.
+        Failure reporting: an unwritable target (a link, a multiply linked
+        file, or missing write permission) found before any write stops the
+        save with nothing written. During the writes, a permission error or
+        a short-lived system error marks that file failed and the save goes
+        on; nothing is retried. A lasting or unknown system error stops the
+        save at once.
 
         Raises:
             SchematicSaveError: not every changed sheet file was written.
@@ -812,7 +834,7 @@ class Schematic:
         self._check_open()
         from . import _schematic_save
 
-        _schematic_save.save(self, overwrite=overwrite)
+        _schematic_save.save(self)
 
     def revert(self) -> None:
         """Drop all unsaved changes and reload the whole hierarchy from disk.
@@ -885,6 +907,10 @@ def _read_sheet_file(location: Path) -> SheetFile:
         raise InvalidSchematicError(f"Cannot read schematic: {exc}") from exc
     sheet_file = _parse_sheet_file(location, raw)
     object.__setattr__(sheet_file, "_fingerprint", fingerprint)
+    try:
+        object.__setattr__(sheet_file, "_mode", stat.S_IMODE(location.stat().st_mode))
+    except OSError as exc:
+        raise InvalidSchematicError(f"Cannot read schematic: {exc}") from exc
     return sheet_file
 
 

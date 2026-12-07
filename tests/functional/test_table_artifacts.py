@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from kicad_primitives.tables import LibraryTableConflictError, LibraryTables
+from kicad_primitives.tables import LibraryTables
 
 
 class TableArtifactTests(unittest.TestCase):
@@ -30,8 +30,8 @@ class TableArtifactTests(unittest.TestCase):
             config_home=self.home, base_directory=self.root
         )
 
-    def test_flag_overwrite_and_validate(self) -> None:
-        """ADR 0011 D9: flag-based is_modified, fingerprint, overwrite, validate."""
+    def test_bare_save_changed_on_disk_and_validate_are_separate(self) -> None:
+        """ADR 0010 D3: save checks nothing; the check and validate are own calls."""
         table = self.tables.table("symbol", "global")
         table.entry("Old").set_uri("/new.kicad_sym")
         table.entry("Old").set_uri("/old.kicad_sym")
@@ -39,17 +39,31 @@ class TableArtifactTests(unittest.TestCase):
         self.assertTrue(table.is_modified)
         table.validate()
         table.entry("Old").set_uri("/new.kicad_sym")
+        self.assertFalse(table.changed_on_disk())
         foreign = self.original + b"\n"
         self.path.write_bytes(foreign)
-        with self.assertRaises(LibraryTableConflictError):
+        self.assertTrue(table.changed_on_disk())
+        with patch.object(
+            type(table), "validate", side_effect=AssertionError("hidden validate")
+        ):
             table.save()
-        self.assertEqual(self.path.read_bytes(), foreign)
-        table.save(overwrite=True)
         self.assertIn(b"/new.kicad_sym", self.path.read_bytes())
         self.assertFalse(table.is_modified)
+        self.assertFalse(table.changed_on_disk())
         before = self.path.stat().st_mtime_ns
         table.save()
         self.assertEqual(self.path.stat().st_mtime_ns, before)
+        self.path.unlink()
+        self.assertTrue(table.changed_on_disk())
+        table.entry("Old").set_uri("/again.kicad_sym")
+        table.save()  # A deleted table is written again.
+        self.assertIn(b"/again.kicad_sym", self.path.read_bytes())
+
+    def test_changed_on_disk_for_a_table_missing_at_load(self) -> None:
+        table = self.tables.table("footprint", "global")
+        self.assertFalse(table.changed_on_disk())
+        table.path.write_bytes(b"(fp_lib_table (version 7))\n")
+        self.assertTrue(table.changed_on_disk())
 
     def test_edits_stay_pending_and_preserve_raw_rows_and_entry_identity(self) -> None:
         table = self.tables.table("symbol", "global")
@@ -215,26 +229,17 @@ class TableArtifactTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             table.add_entry("Late", "/late.kicad_sym")
 
-    def test_close_saves_pending_edits_and_a_conflict_keeps_the_table_open(
+    def test_close_saves_pending_edits_over_an_external_change(
         self,
     ) -> None:
         table = self.tables.table("symbol", "global")
-        entry = table.entry("Old")
-        entry.set_uri("/changed.kicad_sym")
+        table.entry("Old").set_uri("/changed.kicad_sym")
         foreign = self.original.replace(b'"Old"', b'"Foreign"')
         self.path.write_bytes(foreign)
-        with self.assertRaises(LibraryTableConflictError):
-            table.close()
-        self.assertFalse(table.is_closed)
-        self.assertTrue(table.is_modified)
-        self.assertEqual(self.path.read_bytes(), foreign)
-        table.discard()
-        self.path.write_bytes(self.original)
-        table = LibraryTables.open(config_home=self.home).table("symbol", "global")
-        table.entry("Old").set_uri("/changed.kicad_sym")
         table.close()
         self.assertTrue(table.is_closed)
         self.assertIn(b'"/changed.kicad_sym"', self.path.read_bytes())
+        self.assertNotIn(b'"Foreign"', self.path.read_bytes())
 
     def test_single_file_save_as_rebinds_only_after_success_and_preserves_original(
         self,
@@ -334,7 +339,7 @@ class TableArtifactTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), self.original)
         self.assertFalse(any(p.suffix == ".tmp" for p in self.root.iterdir()))
 
-    def test_overwrite_conflicts_links_modes_and_replacement_failure(self) -> None:
+    def test_links_modes_and_replacement_failure(self) -> None:
         table = self.tables.table("symbol", "global")
         self.path.chmod(0o640)
         table.entry("Old").set_uri("/pending.kicad_sym")

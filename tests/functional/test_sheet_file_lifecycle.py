@@ -1,7 +1,8 @@
-"""SheetFile layer-0 lifecycle: open, modify, validate, save, revert, discard, close.
+"""SheetFile level-0 lifecycle: open, modify, validate, save, revert, discard, close.
 
-ADR 0011 D1 and D6. A sheet file is one ``.kicad_sch`` file. Its save writes
-only that file, runs no KiCad, and checks no lock. Its revert reloads from
+ADR 0011 D1 and D6, as amended by ADR 0010. A sheet file is one ``.kicad_sch``
+file. Its save writes only that file, checks nothing, runs no KiCad, and checks
+no lock. ``changed_on_disk()`` is the separate check. Its revert reloads from
 disk while the fingerprint still matches.
 """
 
@@ -58,22 +59,22 @@ class SheetFileLifecycleTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640)
         self.assertFalse(sheet.is_modified)
 
-    def test_conflict_is_never_overwritten_unless_asked(self) -> None:
+    def test_bare_save_writes_over_an_external_change(self) -> None:
         sheet = SheetFile.open(self.path)
         sheet.symbol("R1").set_attribute("Value", "22K")
+        self.assertFalse(sheet.changed_on_disk())
         foreign = SOURCE + b"\n"
         self.path.write_bytes(foreign)
-        with self.assertRaises(SchematicConflictError):
-            sheet.save()
-        self.assertEqual(self.path.read_bytes(), foreign)
-        self.assertTrue(sheet.is_modified)
-        sheet.save(overwrite=True)
+        self.assertTrue(sheet.changed_on_disk())
+        sheet.save()
         self.assertEqual(self.path.read_bytes(), EDITED)
         self.assertFalse(sheet.is_modified)
-        self.path.write_bytes(SOURCE)
+        self.assertFalse(sheet.changed_on_disk())
+        self.path.unlink()
+        self.assertTrue(sheet.changed_on_disk())
         sheet.symbol("R1").set_attribute("Value", "33K")
-        with self.assertRaises(SchematicConflictError):
-            sheet.save()
+        sheet.save()  # A deleted file is written again.
+        self.assertIn(b'"33K"', self.path.read_bytes())
 
     def test_validate_rejects_read_only_formats_without_writing(self) -> None:
         SheetFile.open(self.path).validate()

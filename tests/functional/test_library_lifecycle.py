@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from kicad_primitives.symbols import FileConflictError, SymbolLibrary
+from kicad_primitives.symbols import SymbolLibrary, UnsupportedOperationError
 
 ORIGINAL = (
     b'(kicad_symbol_lib (version 20251024) (symbol "A" (property "Note" "old")'
@@ -59,18 +59,7 @@ class LibraryLifecycleTests(unittest.TestCase):
         self.assertEqual(
             self.path.read_bytes(), ORIGINAL.replace(b'"old"', b'"changed"')
         )
-        self.assertEqual(self.path.with_suffix(".bak").read_bytes(), ORIGINAL)
-
-    def test_close_conflict_keeps_library_open_for_discard(self) -> None:
-        self.library.symbol("A").set_attribute("Note", "changed")
-        foreign = ORIGINAL.replace(b'"old"', b'"foreign"')
-        self.path.write_bytes(foreign)
-        with self.assertRaises(FileConflictError):
-            self.library.close()
-        self.assertFalse(self.library.is_closed)
-        self.library.discard()
-        self.library.close()
-        self.assertEqual(self.path.read_bytes(), foreign)
+        self.assertFalse(self.path.with_suffix(".bak").exists())
 
     def test_with_block_saves_on_normal_exit_and_discards_on_exception(
         self,
@@ -130,84 +119,19 @@ class LibraryLifecycleTests(unittest.TestCase):
         self.assertFalse(destination.with_suffix(".bak").exists())
         self.library.close()
 
-    def test_changed_overwrites_make_native_suffix_backup_and_noops_leave_it_alone(
+    def test_changed_saves_make_no_backup_and_noops_leave_the_file_alone(
         self,
     ) -> None:
         self.path.chmod(0o640)
         backup = self.path.with_suffix(".bak")
         self.library.symbol("A").set_attribute("Note", "first")
         self.library.save()
-        self.assertEqual(backup.read_bytes(), ORIGINAL)
-        self.assertFalse(self.path.with_name(self.path.name + ".bak").exists())
-        first = self.path.read_bytes()
-        self.library.symbol("A").set_attribute("Note", "second")
-        self.library.save()
-        self.assertEqual(backup.read_bytes(), first)
+        self.assertFalse(backup.exists())
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640)
-        before = (self.path.stat().st_ino, backup.stat().st_ino, backup.read_bytes())
+        before = (self.path.stat().st_ino, self.path.read_bytes())
         self.library.save()
-        self.assertEqual(
-            (self.path.stat().st_ino, backup.stat().st_ino, backup.read_bytes()), before
-        )
+        self.assertEqual((self.path.stat().st_ino, self.path.read_bytes()), before)
         self.library.close()
-
-    def test_backup_failure_keeps_original_prior_backup_pending_and_decision(
-        self,
-    ) -> None:
-        backup = self.path.with_suffix(".bak")
-        backup.write_bytes(b"prior backup")
-        self.library.symbol("A").set_attribute("Note", "pending")
-        pending = self.library.to_bytes()
-        with (
-            patch(
-                "kicad_primitives._symbol_persist.os.replace",
-                side_effect=OSError("failed"),
-            ),
-            self.assertRaises(OSError),
-        ):
-            self.library.save()
-        self.assertEqual(self.path.read_bytes(), ORIGINAL)
-        self.assertEqual(backup.read_bytes(), b"prior backup")
-        self.assertEqual(self.library.to_bytes(), pending)
-        self.assertTrue(self.library.is_modified)
-        self.library.discard()
-        self.assertFalse(any(p.suffix == ".tmp" for p in self.root.iterdir()))
-
-    def test_source_failure_restores_prior_backup_or_removes_only_our_new_backup(
-        self,
-    ) -> None:
-        backup = self.path.with_suffix(".bak")
-        real_replace = os.replace
-
-        def failing_source(source: Path, target: Path) -> None:
-            if target == self.path:
-                raise OSError("source replacement failed")
-            real_replace(source, target)
-
-        for existing in (False, True):
-            with self.subTest(existing=existing):
-                if existing:
-                    backup.write_bytes(b"prior backup")
-                    backup.chmod(0o640)
-                library = SymbolLibrary.open(self.path)
-                library.symbol("A").set_attribute("Note", "pending")
-                with (
-                    patch(
-                        "kicad_primitives._symbol_persist.os.replace",
-                        side_effect=failing_source,
-                    ),
-                    self.assertRaises(OSError),
-                ):
-                    library.save()
-                self.assertEqual(self.path.read_bytes(), ORIGINAL)
-                self.assertTrue(library.is_modified)
-                if existing:
-                    self.assertEqual(backup.read_bytes(), b"prior backup")
-                    self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o640)
-                else:
-                    self.assertFalse(backup.exists())
-                library.discard()
-                self.assertFalse(any(p.suffix == ".tmp" for p in self.root.iterdir()))
 
     def test_save_as_failure_keeps_identity_and_pending_edits(self) -> None:
         destination = self.root / "existing.kicad_sym"
@@ -302,7 +226,7 @@ class LibraryLifecycleTests(unittest.TestCase):
                 self.assertEqual(destination.read_bytes(), raw)
                 self.assertFalse(library.is_modified)
 
-    def test_unsafe_backup_destinations_fail_before_any_original_write(self) -> None:
+    def test_unsafe_backup_destinations_are_refused_without_a_write(self) -> None:
         backup = self.path.with_suffix(".bak")
         victim = self.root / "victim"
         victim.write_bytes(b"do not touch")
@@ -319,8 +243,8 @@ class LibraryLifecycleTests(unittest.TestCase):
                 else:
                     backup.mkdir()
                 try:
-                    with self.assertRaises((OSError, ValueError, RuntimeError)):
-                        self.library.save()
+                    with self.assertRaises((OSError, UnsupportedOperationError)):
+                        self.library.backup()
                     self.assertEqual(self.path.read_bytes(), ORIGINAL)
                     self.assertEqual(victim.read_bytes(), b"do not touch")
                     self.assertTrue(self.library.is_modified)
@@ -328,168 +252,13 @@ class LibraryLifecycleTests(unittest.TestCase):
                     if kind == "directory":
                         backup.rmdir()
                     else:
+                        if kind == "readonly":
+                            backup.chmod(0o644)
                         backup.unlink()
         collision = self.root / "Collision.bak"
         collision.write_bytes(ORIGINAL)
         library = SymbolLibrary.open(collision)
-        library.symbol("A").set_attribute("Note", "pending")
-        with self.assertRaises((ValueError, RuntimeError)):
-            library.save()
+        with self.assertRaises(UnsupportedOperationError):
+            library.backup()
         self.assertEqual(collision.read_bytes(), ORIGINAL)
-
-    def test_backup_recovery_never_overwrites_or_deletes_a_concurrent_version(
-        self,
-    ) -> None:
-        real_replace = os.replace
-        real_link = os.link
-        for existing, rewrite in ((False, False), (True, False), (True, True)):
-            with self.subTest(existing=existing, rewrite=rewrite):
-                root = self.root / f"race-{existing}-{rewrite}"
-                root.mkdir()
-                path = root / "Parts.kicad_sym"
-                path.write_bytes(ORIGINAL)
-                backup = path.with_suffix(".bak")
-                if existing:
-                    backup.write_bytes(b"prior backup")
-                foreign = root / "foreign"
-                foreign.write_bytes(ORIGINAL)
-                foreign_inode = foreign.stat().st_ino
-                raced = False
-
-                def racing_replace(
-                    source: Path,
-                    target: Path,
-                    *,
-                    path: Path = path,
-                    backup: Path = backup,
-                    rewrite: bool = rewrite,
-                    foreign: Path = foreign,
-                ) -> None:
-                    nonlocal raced
-                    if target == path:
-                        if rewrite:
-                            backup.write_bytes(b"foreign rewrite")
-                        raise OSError("source failed")
-                    real_replace(source, target)
-                    if target == backup and not raced and not rewrite:
-                        raced = True
-                        real_replace(foreign, backup)
-
-                def racing_link(
-                    source: Path,
-                    target: Path,
-                    *,
-                    backup: Path = backup,
-                    rewrite: bool = rewrite,
-                    foreign: Path = foreign,
-                ) -> None:
-                    real_link(source, target)
-                    if target == backup and not rewrite:
-                        real_replace(foreign, backup)
-
-                library = SymbolLibrary.open(path)
-                library.symbol("A").set_attribute("Note", "pending")
-                with (
-                    patch(
-                        "kicad_primitives._symbol_persist.os.replace",
-                        side_effect=racing_replace,
-                    ),
-                    patch(
-                        "kicad_primitives._symbol_persist.os.link",
-                        side_effect=racing_link,
-                    ),
-                    self.assertRaises(FileConflictError),
-                ):
-                    library.save()
-                self.assertEqual(path.read_bytes(), ORIGINAL)
-                if rewrite:
-                    self.assertEqual(backup.read_bytes(), b"foreign rewrite")
-                else:
-                    self.assertEqual(backup.stat().st_ino, foreign_inode)
-                    self.assertEqual(backup.read_bytes(), ORIGINAL)
-                if existing:
-                    recoveries = tuple(root.glob(".Parts.bak.recovery.*.tmp"))
-                    self.assertEqual(len(recoveries), 1)
-                    self.assertEqual(recoveries[0].read_bytes(), b"prior backup")
-                self.assertTrue(library.is_modified)
-                library.discard()
-
-    def test_published_backup_never_adopts_a_same_inode_same_byte_foreign_version(
-        self,
-    ) -> None:
-        real_replace = os.replace
-        real_link = os.link
-        for existing in (False, True):
-            with self.subTest(existing=existing):
-                root = self.root / f"same-inode-{existing}"
-                root.mkdir()
-                path = root / "Parts.kicad_sym"
-                path.write_bytes(ORIGINAL)
-                backup = path.with_suffix(".bak")
-                if existing:
-                    backup.write_bytes(b"prior backup")
-                foreign_version: tuple[int, int] | None = None
-                source_attempted = False
-
-                def rewrite_same_bytes(target: Path) -> None:
-                    nonlocal foreign_version
-                    info = target.stat()
-                    target.write_bytes(ORIGINAL)
-                    os.utime(
-                        target,
-                        ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000),
-                    )
-                    changed = target.stat()
-                    foreign_version = (changed.st_ino, changed.st_mtime_ns)
-
-                def racing_replace(
-                    source: Path,
-                    target: Path,
-                    *,
-                    path: Path = path,
-                    backup: Path = backup,
-                ) -> None:
-                    nonlocal source_attempted
-                    if target == path:
-                        source_attempted = True
-                        raise OSError("source replacement failed")
-                    real_replace(source, target)
-                    if target == backup:
-                        rewrite_same_bytes(target)
-
-                def racing_link(
-                    source: Path,
-                    target: Path,
-                    *,
-                    backup: Path = backup,
-                ) -> None:
-                    real_link(source, target)
-                    if target == backup:
-                        rewrite_same_bytes(target)
-
-                library = SymbolLibrary.open(path)
-                library.symbol("A").set_attribute("Note", "pending")
-                with (
-                    patch(
-                        "kicad_primitives._symbol_persist.os.replace",
-                        side_effect=racing_replace,
-                    ),
-                    patch(
-                        "kicad_primitives._symbol_persist.os.link",
-                        side_effect=racing_link,
-                    ),
-                    self.assertRaises(FileConflictError),
-                ):
-                    library.save()
-                self.assertFalse(source_attempted)
-                self.assertIsNotNone(foreign_version)
-                actual = backup.stat()
-                self.assertEqual((actual.st_ino, actual.st_mtime_ns), foreign_version)
-                self.assertEqual(backup.read_bytes(), ORIGINAL)
-                self.assertEqual(path.read_bytes(), ORIGINAL)
-                if existing:
-                    recoveries = tuple(root.glob(".Parts.bak.recovery.*.tmp"))
-                    self.assertEqual(len(recoveries), 1)
-                    self.assertEqual(recoveries[0].read_bytes(), b"prior backup")
-                self.assertTrue(library.is_modified)
-                library.discard()
+        library.discard()

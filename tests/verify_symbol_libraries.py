@@ -175,6 +175,7 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
             "Unexpected declared semantic delta"
         )
         assert edited_path.read_bytes() == original, "Editing implicitly wrote to disk"
+        edited.backup()
         edited.save()
         assert edited_path.read_bytes() == changed, "Save changed preview bytes"
         assert edited_path.with_suffix(".bak").read_bytes() == original, (
