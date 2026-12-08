@@ -21,8 +21,9 @@ from typing import Literal
 from lossless_sexpr import ListNode, SourceSpan, TextEdit, apply_edits, parse, quote
 
 from . import _symbol_persist
+from .kicad import config_dir
 from .projects import InvalidProjectError, ProjectFile
-from .settings import InvalidSettingsError, Settings, find_config_dir
+from .settings import InvalidSettingsError, Settings
 
 __all__ = [
     "AmbiguousLibraryError",
@@ -525,7 +526,8 @@ class LibraryTables:
         """Open tables for an optional project against a KiCad config home.
 
         *config_home* may be explicit. Otherwise
-        :func:`kicad_primitives.settings.find_config_dir` chooses it.
+        :func:`kicad_primitives.kicad.config_dir` chooses it with
+        ``ask_kicad=False``, so this call runs no ``kicad-cli``.
 
         *project_directory* adds project-scope tables, ``KIPRJMOD``, and
         ``.kicad_pro`` ``text_variables`` overrides. Library resolution works
@@ -536,7 +538,7 @@ class LibraryTables:
         The base is never the containing table's directory.
         """
         home = (
-            find_config_dir()
+            config_dir(ask_kicad=False)
             if config_home is None
             else Path(config_home).expanduser().resolve()
         )

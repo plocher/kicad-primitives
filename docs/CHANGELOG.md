@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Split the configuration directory into level-0 pieces and a level-1 combination (#99). Breaking, pre-1.0:
+  - Remove `kicad_primitives.settings.find_config_dir()` (no alias).
+  - Add level-0 pieces to `kicad_primitives.settings`: `config_home_hint()`, `default_config_base()` (Linux now honors `XDG_CONFIG_HOME`), `versioned_config_dirs(base)`, `installed_kicad_version(kicad_cli=None)` (runs `kicad-cli --version`, returns `major.minor`), and `TARGET_KICAD_VERSION = "10.0"`. Add `KicadVersionError`; re-export `KicadCliNotFoundError`.
+  - Add `kicad_primitives.kicad` (level 1): `kicad_version(version=None, *, kicad_cli=None, ask_kicad=True)` picks an explicit version, else the installed KiCad's version, else the newest versioned config directory, else the target (owner, 2026-12-08). `config_dir(...)` is the config base plus that version directory.
+  - Fix: `KICAD_CONFIG_HOME` now gets KiCad's version directory (`KICAD_CONFIG_HOME/10.0`), as KiCad's `CalculateUserSettingsPath` does. It was used as the directory itself.
+  - `LibraryTables.open()` without `config_home` and project save-as use `config_dir(ask_kicad=False)` and run no KiCad. ERC uses the full order with its `kicad_cli`. ERC now accepts `"vars": null` in `kicad_common.json`, which KiCad 10 writes on first start.
+  (`docs/settings.md`, `docs/tables.md`)
+
 - Implement ADR 0010 D3 level-0 loaders, empty models, and placeholders (#91):
   - Add `kicad_primitives.settings`: `find_config_dir()` finds the KiCad configuration directory (`KICAD_CONFIG_HOME`, else the first platform candidate with a table file, else the `10.0` candidate) and is now the one locator for the table, ERC, and project save-as code. `Settings.load(path)` reads one `kicad_common.json` into a read-only model with `path`, `path_variables`, `auto_backup` (`AutoBackup`: `enabled`, `format`, `location`, `limit_total_size`, as the file holds them, `None` when absent), and `data`. Invalid JSON raises `InvalidSettingsError`. `save()` and `save_as(path)` exist and raise `OperationNotImplementedError` (a `NotImplementedError`) before any disk access (owner, 2026-12-08).
   - Add `ProjectFile` to `kicad_primitives.projects`: `ProjectFile.load(path)` reads one `.kicad_pro` into a read-only model with `path`, `top_level_sheets`, `text_variables`, and `data`; its `save()` and `save_as(path)` raise `OperationNotImplementedError` before any disk access. `Project`, `LibraryTables`, and project save-as read the project file through it; `Project`'s public behavior does not change.

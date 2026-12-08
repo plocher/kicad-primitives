@@ -64,15 +64,22 @@ REPORT = {
 }
 
 
+# ERC asks the same kicad-cli for its version to find the config directory.
+VERSION_ANSWER = (
+    "if sys.argv[1:] == ['--version']:\n    print('10.0.1')\n    sys.exit(0)\n"
+)
+
+
 class ProjectErcTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name).resolve()
-        self.config = self.directory / "config"
-        self.config.mkdir()
+        # KiCad's rule: KICAD_CONFIG_HOME plus the version that kicad-cli reports.
+        self.config = self.directory / "config" / "10.0"
+        self.config.mkdir(parents=True)
         self.environment = patch.dict(
-            os.environ, {"KICAD_CONFIG_HOME": str(self.config)}
+            os.environ, {"KICAD_CONFIG_HOME": str(self.config.parent)}
         )
         self.environment.start()
         self.addCleanup(self.environment.stop)
@@ -111,7 +118,8 @@ class ProjectErcTests(unittest.TestCase):
     ) -> Path:
         self.cli.write_text(
             "#!/usr/bin/env python3\nimport json,pathlib,sys\n"
-            "assert sys.argv[1:3] == ['sch','erc']\n"
+            + VERSION_ANSWER
+            + "assert sys.argv[1:3] == ['sch','erc']\n"
             "assert '--refill-zones' not in sys.argv and '--exit-code-violations' not in sys.argv\n"
             "assert sys.argv[sys.argv.index('--units')+1] == 'mm'\n"
             "assert '--severity-all' in sys.argv\n"
@@ -243,6 +251,14 @@ class ProjectErcTests(unittest.TestCase):
         for path, raw in original.items():
             self.assertEqual(path.read_bytes(), raw)
 
+    def test_kicad_common_with_null_vars_is_an_empty_map(self) -> None:
+        # KiCad 10 writes this on first start with KICAD_CONFIG_HOME set.
+        (self.config / "kicad_common.json").write_text(
+            '{"environment": {"vars": null}}', encoding="utf-8"
+        )
+        report = self.project.erc(kicad_cli=self.verifier())
+        self.assertEqual(report.snapshot.config_home, self.config)
+
     def test_indeterminate_or_unsupported_table_context_fails_before_cli(self) -> None:
         table = self.directory / "sym-lib-table"
         for row in (
@@ -272,7 +288,8 @@ class ProjectErcTests(unittest.TestCase):
             self.project.erc(kicad_cli=self.verifier(missing=True))
         self.cli.write_text(
             "#!/usr/bin/env python3\nimport pathlib,sys\n"
-            "pathlib.Path(sys.argv[sys.argv.index('--output')+1]).write_text('{bad json')\n",
+            + VERSION_ANSWER
+            + "pathlib.Path(sys.argv[sys.argv.index('--output')+1]).write_text('{bad json')\n",
             encoding="utf-8",
         )
         with self.assertRaises(ErcAcquisitionError):
@@ -440,7 +457,8 @@ class ProjectErcTests(unittest.TestCase):
         )
         self.cli.write_text(
             "#!/usr/bin/env python3\nimport pathlib,sys\n"
-            f"pathlib.Path(sys.argv[sys.argv.index('--output')+1]).write_text({raw!r})\n",
+            + VERSION_ANSWER
+            + f"pathlib.Path(sys.argv[sys.argv.index('--output')+1]).write_text({raw!r})\n",
             encoding="utf-8",
         )
         self.cli.chmod(0o755)

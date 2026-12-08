@@ -82,7 +82,7 @@ Implemented services today:
 - `kicad_primitives.projects.Project` — open a project directory or `.kicad_pro`, list hierarchical schematic paths with parent-relative `Sheetfile` resolution, and read `text_variables` ([usage](docs/projects.md)).
 - `kicad_primitives.schematics` via project context — placed attributes, selected concrete embedded restore, verified saves, typed pending `Project.erc()` reports, title block, and geometry read ([usage](docs/schematics.md)).
 - `kicad_primitives.footprints.FootprintLibrary` / `Footprint` — `.pretty` directory with cached summaries and explicit refresh; per-file footprints with attribute edits, `validate()`, and conflict-safe saves ([usage](docs/footprint-libraries.md)).
-- `kicad_primitives.settings` — `find_config_dir()` and the read-only `Settings` model of `kicad_common.json` ([usage](docs/settings.md)).
+- `kicad_primitives.settings` / `kicad_primitives.kicad` — the configuration-directory pieces (level 0), the KiCad version and config directory (level 1), and the read-only `Settings` model of `kicad_common.json` ([usage](docs/settings.md)).
 - `kicad_primitives.tables.LibraryTables` — global/project symbol and footprint tables, `${VAR}` resolve, nested tables, `find_libraries`, `portable_uri`, localized add/remove/rename ([usage](docs/tables.md)).
 - `kicad_primitives.netlist` — kicadsexpr netlist **exchange** parse and obtain/export; project-owned obtain is `Project.netlist()` ([usage](docs/netlist.md)).
 PCB document models and the remaining TOC areas are not implemented yet. Live connectivity and pin-to-pin trace without an export are deferred past 1.0.

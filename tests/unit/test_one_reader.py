@@ -1,5 +1,5 @@
 """Each fact has one source: config, settings, and project-file reads go
-through ``find_config_dir``, ``Settings``, and ``ProjectFile`` (ADR 0010 D3).
+through ``kicad.config_dir``, ``Settings``, and ``ProjectFile`` (ADR 0010 D3).
 """
 
 import json
@@ -46,10 +46,10 @@ class OneReaderTests(unittest.TestCase):
         self.assertEqual(context.path_variables["KICAD_USER_LIB"], "/libs")
         self.assertEqual(context.path_variables["REV"], "B")
 
-    def test_library_tables_find_the_config_dir_through_find_config_dir(self) -> None:
-        with patch.object(tables, "find_config_dir", return_value=self.home) as find:
+    def test_library_tables_find_the_config_dir_without_asking_kicad(self) -> None:
+        with patch.object(tables, "config_dir", return_value=self.home) as find:
             context = tables.LibraryTables.open(base_directory=self.root)
-        find.assert_called_once_with()
+        find.assert_called_once_with(ask_kicad=False)
         self.assertEqual(context.config_home, self.home)
 
     def test_erc_context_reads_settings_through_settings(self) -> None:

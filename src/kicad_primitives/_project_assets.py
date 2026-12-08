@@ -11,9 +11,9 @@ from pathlib import Path
 from lossless_sexpr import ListNode, TextEdit, apply_edits, parse, quote
 
 from . import _erc_context, _project_files, _project_json, _symbol_parse, tables
+from .kicad import config_dir
 from .projects import InvalidProjectError, Project
 from .schematics import SchematicConflictError, SheetFile
-from .settings import find_config_dir
 
 
 @dataclass(frozen=True)
@@ -87,7 +87,7 @@ def collect(
     targets: dict[Path, Path],
 ) -> tuple[_Directory, ...]:
     """Preserve only understood local dependencies, or reject before publication."""
-    home = find_config_dir()
+    home = config_dir(ask_kicad=False)  # save-as runs no KiCad (ADR 0009)
     variables: dict[str, str] | None = None
     directories: list[_Directory] = []
     active: set[Path] = set()

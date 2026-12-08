@@ -1,8 +1,12 @@
-"""Find the KiCad configuration directory and load ``kicad_common.json``.
+"""The configuration-directory pieces and the ``kicad_common.json`` model.
 
-Level-0 building blocks (ADR 0010 D3): :func:`find_config_dir` is its own
-call, and :class:`Settings` is the model of one ``kicad_common.json`` file.
-Settings are plain data. This module reads no library table and no project.
+Level-0 building blocks (ADR 0010 D3). Each call does one job:
+:func:`config_home_hint`, :func:`default_config_base`,
+:func:`versioned_config_dirs`, :func:`installed_kicad_version`, and the
+:data:`TARGET_KICAD_VERSION` constant. KiCad's rule that combines them is
+level 1, in :mod:`kicad_primitives.kicad`. :class:`Settings` is the model of
+one ``kicad_common.json`` file. Settings are plain data. This module reads no
+library table and no project.
 """
 
 from __future__ import annotations
@@ -11,6 +15,8 @@ import copy
 import json
 import os
 import platform
+import re
+import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from os import PathLike
@@ -18,57 +24,121 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NoReturn
 
+from ._kicad_cli import KicadCliNotFoundError, resolve_kicad_cli
 from ._not_implemented import OperationNotImplementedError
 
 __all__ = [
+    "TARGET_KICAD_VERSION",
     "AutoBackup",
     "InvalidSettingsError",
+    "KicadCliNotFoundError",
+    "KicadVersionError",
     "OperationNotImplementedError",
     "Settings",
-    "find_config_dir",
+    "config_home_hint",
+    "default_config_base",
+    "installed_kicad_version",
+    "versioned_config_dirs",
 ]
 
-_VERSIONS = ("10.0", "9.0", "8.0")
-_TABLE_FILES = ("sym-lib-table", "fp-lib-table")
+TARGET_KICAD_VERSION = "10.0"
+"""The KiCad version that this package writes for, as ``major.minor``."""
+
+_VERSION_NAME = re.compile(r"(\d+)\.(\d+)")
+_VERSION_OUTPUT = re.compile(r"^\s*(\d+)\.(\d+)")
 
 
 class InvalidSettingsError(ValueError):
     """A ``kicad_common.json`` file is not UTF-8 JSON with one object at the root."""
 
 
-def find_config_dir() -> Path:
-    """Return the KiCad configuration directory; read no file and create nothing.
+class KicadVersionError(RuntimeError):
+    """``kicad-cli`` was found but did not report a ``major.minor`` version."""
 
-    ``KICAD_CONFIG_HOME`` from the process environment wins, as in KiCad.
-    Otherwise the first platform candidate (``10.0``, ``9.0``, ``8.0``, then
-    the unversioned directory) that holds a ``sym-lib-table`` or
-    ``fp-lib-table`` wins. Otherwise the result is the ``10.0`` candidate,
-    even when it does not exist. A test or a converter that must not depend
-    on the machine passes its own directory instead of calling this.
+
+def config_home_hint() -> Path | None:
+    """Return ``KICAD_CONFIG_HOME`` from the process environment, else ``None``.
+
+    An empty value counts as not set. The call reads no file and creates
+    nothing. KiCad adds its version directory to this value; that rule is
+    level 1 (:func:`kicad_primitives.kicad.config_dir`).
     """
     configured = os.environ.get("KICAD_CONFIG_HOME")
-    if configured:
-        return Path(configured).expanduser().resolve()
-    candidates = _config_dir_candidates()
-    for candidate in candidates:
-        if any((candidate / name).is_file() for name in _TABLE_FILES):
-            return candidate.resolve()
-    return candidates[0].resolve()
+    return Path(configured).expanduser().absolute() if configured else None
 
 
-def _config_dir_candidates() -> list[Path]:
-    """Platform configuration directories, newest version first."""
+def default_config_base() -> Path:
+    """Return the platform directory that holds KiCad's versioned config dirs.
+
+    macOS ``~/Library/Preferences/kicad``; Linux ``$XDG_CONFIG_HOME/kicad``,
+    else ``~/.config/kicad``; Windows ``%APPDATA%\\kicad``. The call reads no
+    file and creates nothing.
+    """
     system = platform.system()
     if system == "Darwin":
-        base: Path | None = Path.home() / "Library" / "Preferences" / "kicad"
-    elif system == "Windows":
+        return Path.home() / "Library" / "Preferences" / "kicad"
+    if system == "Windows":
         appdata = os.environ.get("APPDATA")
-        base = Path(appdata) / "kicad" if appdata else None
-    else:
-        base = Path.home() / ".config" / "kicad"
-    if base is None:
-        return [Path.home() / ".config" / "kicad" / _VERSIONS[0]]
-    return [*(base / version for version in _VERSIONS), base]
+        root = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return root / "kicad"
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    return (Path(xdg) if xdg else Path.home() / ".config") / "kicad"
+
+
+def versioned_config_dirs(base: str | PathLike[str]) -> tuple[Path, ...]:
+    """List the ``major.minor`` directories that exist under *base*, newest first.
+
+    Only directories whose whole name is ``N.M`` count; a missing *base*
+    gives an empty tuple. The call reads no file inside the directories.
+    """
+    location = Path(base).expanduser().absolute()
+    if not location.is_dir():
+        return ()
+    found: list[tuple[int, int, Path]] = []
+    for child in location.iterdir():
+        match = _VERSION_NAME.fullmatch(child.name)
+        if match is not None and child.is_dir():
+            found.append((int(match.group(1)), int(match.group(2)), child))
+    return tuple(path for _, _, path in sorted(found, reverse=True))
+
+
+def installed_kicad_version(kicad_cli: str | PathLike[str] | None = None) -> str:
+    """Run ``kicad-cli --version`` and return the ``major.minor`` it reports.
+
+    *kicad_cli* is an explicit executable; otherwise ADR 0007 discovery
+    finds one (``KICAD_CLI``, platform defaults, then ``PATH``). This call
+    runs KiCad; that is its stated purpose.
+
+    Raises:
+        KicadCliNotFoundError: no usable ``kicad-cli`` was found.
+        KicadVersionError: ``kicad-cli`` failed or printed no version.
+    """
+    cli = resolve_kicad_cli(None if kicad_cli is None else Path(kicad_cli))
+    try:
+        result = subprocess.run(
+            [str(cli), "--version"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise KicadVersionError(f"kicad-cli --version failed: {exc}") from exc
+    if result.returncode != 0:
+        raise KicadVersionError(
+            f"kicad-cli --version failed ({result.returncode}): "
+            f"{result.stderr or result.stdout}"
+        )
+    return _major_minor(result.stdout)
+
+
+def _major_minor(output: str) -> str:
+    """Return ``major.minor`` from the first line of ``kicad-cli --version``."""
+    first = output.splitlines()[0] if output.strip() else ""
+    match = _VERSION_OUTPUT.match(first)
+    if match is None:
+        raise KicadVersionError(f"kicad-cli printed no version: {output!r}")
+    return f"{int(match.group(1))}.{int(match.group(2))}"
 
 
 @dataclass(frozen=True)
