@@ -105,7 +105,7 @@ class Netlist:
 
     ``provenance`` is set only by :meth:`kicad_primitives.projects.Project.netlist`.
     It records the project settings and exact hierarchy content that were
-    exported. File-based opens and obtains leave it ``None``.
+    exported. File-based loads and obtains leave it ``None``.
 
     ``path`` is the file that was parsed and ``source`` is KiCad's recorded
     design source. For :meth:`~kicad_primitives.projects.Project.netlist` both
@@ -122,8 +122,10 @@ class Netlist:
     provenance: ProjectSnapshot | None = None
 
     @classmethod
-    def open(cls, path: str | PathLike[str]) -> Netlist:
-        """Read a kicadsexpr ``.net`` file without invoking KiCad.
+    def load(cls, path: str | PathLike[str]) -> Netlist:
+        """Load a kicadsexpr ``.net`` file into a new model, without invoking KiCad.
+
+        Every call reads the file again and returns a new object (ADR 0010).
 
         Raises:
             FileNotFoundError: the path does not exist.
@@ -302,7 +304,7 @@ def obtain_netlist(
     A netlist is a cache of schematic state and is invalid as soon as the design
     changes. This helper keeps that cache volatile. Callers that must keep a
     saved ``.net`` (for example a machine without KiCad) take staleness on
-    themselves via :meth:`Netlist.open` or :func:`export_netlist`.
+    themselves via :meth:`Netlist.load` or :func:`export_netlist`.
     """
     return _obtain_netlist(schematic_path, kicad_cli=kicad_cli, cwd=None)
 
@@ -318,7 +320,7 @@ def _obtain_netlist(
         path = _export_netlist(
             schematic_path, Path(tmp) / "fresh.net", kicad_cli=kicad_cli, cwd=cwd
         )
-        return Netlist.open(path)
+        return Netlist.load(path)
 
 
 def _parse_export(root: ListNode, path: Path) -> Netlist:

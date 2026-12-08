@@ -12,8 +12,8 @@ from dataclasses import dataclass, field, fields
 from math import isfinite
 from os import PathLike
 from pathlib import Path
-from types import MappingProxyType, TracebackType
-from typing import TYPE_CHECKING, Literal, Self
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Literal
 
 from lossless_sexpr import AtomNode, Document, ListNode, ParseError, parse, quote
 
@@ -68,7 +68,6 @@ __all__ = [
     "Schematic",
     "SchematicConflictError",
     "SchematicError",
-    "SchematicLifecycleError",
     "SchematicSaveError",
     "SchematicSvgError",
     "SchematicSvgExport",
@@ -105,10 +104,6 @@ class UnsupportedSchematicOperationError(SchematicError):
 
 class SchematicConflictError(SchematicError):
     """A sheet file on disk is not the file that was read."""
-
-
-class SchematicLifecycleError(RuntimeError):
-    """A sheet file is closed or discarded."""
 
 
 SheetSaveStatus = Literal["written", "failed", "unsaved"]
@@ -337,9 +332,9 @@ class SheetSymbol:
 class SheetFile:
     """One ``.kicad_sch`` file: symbols, title block, and electrical geometry.
 
-    KiCad ``SCH_SCREEN``. One object per file, even when several sheet symbols
-    use it. A layer-0 artifact with the full lifecycle: open, read, modify,
-    validate, save, revert, discard, and close. A sheet file knows nothing
+    KiCad ``SCH_SCREEN``. One object per file inside one schematic, even when
+    several sheet symbols use it. A level-0 model (ADR 0010): load, read,
+    modify, validate, save, and revert; it has no close. A sheet file knows nothing
     about the hierarchy, so it cannot keep a parent sheet symbol's pins
     matched with its hierarchical labels.
     """
@@ -369,29 +364,24 @@ class SheetFile:
     )
     _mode: int = field(default=0o644, init=False, repr=False, compare=False)
     _modified: bool = field(default=False, init=False, repr=False, compare=False)
-    _closed: bool = field(default=False, init=False, repr=False, compare=False)
 
     @classmethod
-    def open(cls, path: str | PathLike[str]) -> SheetFile:
-        """Open one ``.kicad_sch`` file as a layer-0 artifact, outside a project.
+    def load(cls, path: str | PathLike[str]) -> SheetFile:
+        """Load one ``.kicad_sch`` file into a new, independent model.
 
-        Record a fingerprint (size and content hash) of the bytes read. A
-        missing, non-``.kicad_sch``, or unparsable file raises
+        Every call reads the file again and returns a new object, so two
+        loads of one file are two models (ADR 0010). Record a fingerprint
+        (size and content hash) of the bytes read. A missing,
+        non-``.kicad_sch``, or unparsable file raises
         :class:`InvalidSchematicError`. Project sheet files come from
         :meth:`kicad_primitives.projects.Project.schematic` instead.
         """
         return _read_sheet_file(Path(path).expanduser().absolute())
 
     def _check_open(self) -> None:
-        if self._closed:
-            raise SchematicLifecycleError(f"Sheet file is closed: {self.path}")
+        # A project-held sheet file follows its Project's lifecycle (until #93).
         if self._project is not None:
             self._project._check_open()
-
-    @property
-    def is_closed(self) -> bool:
-        """Whether this sheet file exited through close or discard."""
-        return self._closed or (self._project is not None and self._project.is_closed)
 
     def changed_on_disk(self) -> bool:
         """Whether the file on disk changed since this sheet file was read or saved.
@@ -494,56 +484,6 @@ class SheetFile:
         object.__setattr__(self, "_fingerprint", fingerprint)
         object.__setattr__(self, "_modified", False)
 
-    def discard(self) -> None:
-        """End this sheet file without a read or a write; it cannot fail.
-
-        A project-owned sheet file ends with its project; discarding it alone
-        is not supported yet (#78) and raises
-        :class:`UnsupportedSchematicOperationError`.
-        """
-        if self._closed:
-            return
-        if self._project is not None:
-            raise UnsupportedSchematicOperationError(
-                "A project-owned sheet file ends with its project (#78)"
-            )
-        object.__setattr__(self, "_closed", True)
-
-    def close(self) -> None:
-        """Save when there are unsaved changes, then end this sheet file.
-
-        If the save fails, the error propagates and the file stays open with
-        its changes. Close is idempotent. A project-owned sheet file closes
-        with its project; closing it alone raises
-        :class:`UnsupportedSchematicOperationError` (#78).
-        """
-        if self._closed:
-            return
-        if self._project is not None:
-            raise UnsupportedSchematicOperationError(
-                "A project-owned sheet file closes with its project (#78)"
-            )
-        if self._modified:
-            self.save()
-        object.__setattr__(self, "_closed", True)
-
-    def __enter__(self) -> Self:
-        """Use the open sheet file as a context manager."""
-        self._check_open()
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        """Close on normal exit; discard without writing when an exception exits."""
-        if exc_type is None:
-            self.close()
-        else:
-            self.discard()
-
     @property
     def embedded_symbols(self) -> tuple[EmbeddedSymbol, ...]:
         """Embedded definitions in source order, with stable object identity."""
@@ -566,7 +506,7 @@ class SheetFile:
 
     @property
     def is_modified(self) -> bool:
-        """Whether an edit changed this file since it was opened, saved, or reverted.
+        """Whether an edit changed this file since it was loaded, saved, or reverted.
 
         Edits set the flag (ADR 0009). An edit back to the original content
         leaves it set; save or revert clears it.

@@ -1,4 +1,4 @@
-"""SheetFile level-0 lifecycle: open, modify, validate, save, revert, discard, close.
+"""SheetFile level-0 model: load, modify, validate, save, and revert; no close.
 
 ADR 0011 D1 and D6, as amended by ADR 0010. A sheet file is one ``.kicad_sch``
 file. Its save writes only that file, checks nothing, runs no KiCad, and checks
@@ -11,11 +11,10 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from kicad_primitives.projects import Project
+from kicad_primitives.projects import Project, ProjectLifecycleError
 from kicad_primitives.schematics import (
     InvalidSchematicError,
     SchematicConflictError,
-    SchematicLifecycleError,
     SheetFile,
     UnsupportedSchematicOperationError,
 )
@@ -32,21 +31,20 @@ class SheetFileLifecycleTests(unittest.TestCase):
         self.path = self.directory / "board.kicad_sch"
         self.path.write_bytes(SOURCE)
 
-    def test_open_reads_one_file_outside_a_project(self) -> None:
-        sheet = SheetFile.open(self.path)
+    def test_load_reads_one_file_outside_a_project(self) -> None:
+        sheet = SheetFile.load(self.path)
         self.assertEqual(sheet.path, self.path)
         self.assertEqual(sheet.symbol("R1").value, "10K")
         self.assertFalse(sheet.is_modified)
-        self.assertFalse(sheet.is_closed)
         for bad in (self.directory / "missing.kicad_sch", self.directory / "x.txt"):
             with self.subTest(bad=bad), self.assertRaises(InvalidSchematicError):
                 if bad.suffix == ".txt":
                     bad.write_text("(kicad_sch)")
-                SheetFile.open(bad)
+                SheetFile.load(bad)
 
     def test_save_writes_the_model_and_keeps_mode(self) -> None:
         self.path.chmod(0o640)
-        sheet = SheetFile.open(self.path)
+        sheet = SheetFile.load(self.path)
         sheet.save()  # Every save writes; an unchanged model keeps the bytes.
         self.assertEqual(self.path.read_bytes(), SOURCE)
         sheet.symbol("R1").set_attribute("Value", "22K")
@@ -58,7 +56,7 @@ class SheetFileLifecycleTests(unittest.TestCase):
         self.assertFalse(sheet.is_modified)
 
     def test_bare_save_writes_over_an_external_change(self) -> None:
-        sheet = SheetFile.open(self.path)
+        sheet = SheetFile.load(self.path)
         sheet.symbol("R1").set_attribute("Value", "22K")
         self.assertFalse(sheet.changed_on_disk())
         foreign = SOURCE + b"\n"
@@ -74,16 +72,16 @@ class SheetFileLifecycleTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), EDITED)
 
     def test_validate_rejects_read_only_formats_without_writing(self) -> None:
-        SheetFile.open(self.path).validate()
+        SheetFile.load(self.path).validate()
         old = SOURCE.replace(b"20260306", b"20250114")
         self.path.write_bytes(old)
-        sheet = SheetFile.open(self.path)
+        sheet = SheetFile.load(self.path)
         with self.assertRaises(UnsupportedSchematicOperationError):
             sheet.validate()
         self.assertEqual(self.path.read_bytes(), old)
 
     def test_revert_reloads_from_disk_and_stales_old_handles(self) -> None:
-        sheet = SheetFile.open(self.path)
+        sheet = SheetFile.load(self.path)
         old = sheet.symbol("R1")
         old.set_attribute("Value", "22K")
         sheet.revert()
@@ -98,7 +96,7 @@ class SheetFileLifecycleTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), SOURCE)
 
     def test_revert_refuses_a_changed_or_missing_file(self) -> None:
-        sheet = SheetFile.open(self.path)
+        sheet = SheetFile.load(self.path)
         sheet.symbol("R1").set_attribute("Value", "22K")
         self.path.write_bytes(SOURCE + b"\n")
         with self.assertRaises(SchematicConflictError):
@@ -109,34 +107,16 @@ class SheetFileLifecycleTests(unittest.TestCase):
         with self.assertRaises(SchematicConflictError):
             sheet.revert()
 
-    def test_close_saves_discard_does_not_and_both_end_the_artifact(self) -> None:
-        sheet = SheetFile.open(self.path)
-        sheet.symbol("R1").set_attribute("Value", "22K")
-        sheet.discard()
-        sheet.discard()
-        self.assertTrue(sheet.is_closed)
-        self.assertEqual(self.path.read_bytes(), SOURCE)
-        for action in (sheet.to_bytes, sheet.save, sheet.revert, sheet.validate):
-            with (
-                self.subTest(action=action),
-                self.assertRaises(SchematicLifecycleError),
-            ):
-                action()
-        sheet = SheetFile.open(self.path)
-        sheet.symbol("R1").set_attribute("Value", "22K")
-        sheet.close()
-        sheet.close()
-        self.assertEqual(self.path.read_bytes(), EDITED)
-
-    def test_with_block_closes_on_exit_and_discards_on_exception(self) -> None:
-        with SheetFile.open(self.path) as sheet:
-            sheet.symbol("R1").set_attribute("Value", "22K")
-        self.assertTrue(sheet.is_closed)
-        self.assertEqual(self.path.read_bytes(), EDITED)
-        with self.assertRaises(KeyError), SheetFile.open(self.path) as sheet:
-            sheet.symbol("R1").set_attribute("Value", "33K")
-            raise KeyError("client failure")
-        self.assertEqual(self.path.read_bytes(), EDITED)
+    def test_each_load_is_a_new_independent_model_with_no_close(self) -> None:
+        first = SheetFile.load(self.path)
+        second = SheetFile.load(self.path)
+        self.assertIsNot(first, second)
+        first.symbol("R1").set_attribute("Value", "22K")
+        self.assertEqual(second.symbol("R1").value, "10K")
+        self.assertFalse(second.is_modified)
+        for name in ("close", "discard", "is_closed", "__enter__", "__exit__"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(first, name))
 
 
 class ProjectOwnedSheetFileTests(unittest.TestCase):
@@ -167,18 +147,14 @@ class ProjectOwnedSheetFileTests(unittest.TestCase):
         self.assertTrue(root.is_modified)
         self.assertFalse(child.is_modified)
 
-    def test_owned_sheet_file_close_and_discard_are_not_supported_yet(self) -> None:
+    def test_owned_sheet_file_follows_its_project_until_project_load(self) -> None:
+        # Project.close/discard stay until #93; a held sheet file has no close.
         project = Project.open(self.directory)
         root = project.schematic().files[0]
-        for action in (root.close, root.discard):
-            with (
-                self.subTest(action=action),
-                self.assertRaises(UnsupportedSchematicOperationError),
-            ):
-                action()
-        self.assertFalse(root.is_closed)
+        self.assertFalse(hasattr(root, "close"))
         project.discard()
-        self.assertTrue(root.is_closed)
+        with self.assertRaises(ProjectLifecycleError):
+            root.to_bytes()
 
 
 if __name__ == "__main__":

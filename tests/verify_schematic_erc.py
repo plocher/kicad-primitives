@@ -48,7 +48,6 @@ def main() -> None:
             assert second.read_bytes() == original_table.replace(
                 b"${KIPRJMOD}/local.kicad_sym", b"local.kicad_sym"
             )
-            physical.close()
             first = root / "nested/first-table"
             first.parent.mkdir()
             first.write_text(

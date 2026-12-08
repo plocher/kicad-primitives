@@ -29,12 +29,8 @@ class AmbiguousFootprintAttributeError(FootprintLibraryError, ValueError):
     """More than one attribute matches the requested identity."""
 
 
-class FootprintConflictError(FootprintLibraryError, RuntimeError):
-    """The file on disk is not the file this footprint read or last wrote."""
-
-
 class FootprintLifecycleError(FootprintLibraryError, RuntimeError):
-    """A library or footprint is closed, discarded, deleted, or stale."""
+    """A footprint was deleted, or a save-as target is held by another footprint."""
 
 
 @dataclass(frozen=True)
@@ -192,7 +188,6 @@ def matches_filters(
 __all__ = [
     "AmbiguousFootprintAttributeError",
     "FootprintAttribute",
-    "FootprintConflictError",
     "FootprintFailure",
     "FootprintLibraryError",
     "FootprintLifecycleError",

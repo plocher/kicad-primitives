@@ -35,7 +35,7 @@ MINIMAL_NET = FIXTURES / "minimal_plant.net"
 
 class NetlistParseTests(unittest.TestCase):
     def test_reads_components_and_nets_from_fixture(self) -> None:
-        model = Netlist.open(MINIMAL_NET)
+        model = Netlist.load(MINIMAL_NET)
         self.assertEqual(model.source, "minimal_plant.kicad_sch")
         self.assertIn("SW783", model.components)
         self.assertEqual(model.components["SW783"].part, "Switch_Powered")
@@ -56,7 +56,7 @@ class NetlistParseTests(unittest.TestCase):
         )
 
     def test_connectivity_sets_ignore_names_and_singletons(self) -> None:
-        model = Netlist.open(MINIMAL_NET)
+        model = Netlist.load(MINIMAL_NET)
         sets = connectivity_sets(model)
         self.assertIn(frozenset({("B1", "1"), ("DOT1", "2")}), sets)
         self.assertIn(frozenset({("B1", "3"), ("S784S1", "1")}), sets)
@@ -65,15 +65,15 @@ class NetlistParseTests(unittest.TestCase):
 
     def test_missing_and_invalid_files(self) -> None:
         with self.assertRaises(FileNotFoundError):
-            Netlist.open(FIXTURES / "no-such.net")
+            Netlist.load(FIXTURES / "no-such.net")
         with TemporaryDirectory() as tmp:
             bad = Path(tmp) / "not-export.net"
             bad.write_text("(kicad_sch (version 20251024))\n", encoding="utf-8")
             with self.assertRaises(NetlistParseError):
-                Netlist.open(bad)
+                Netlist.load(bad)
 
     def test_lookup_failures(self) -> None:
-        model = Netlist.open(MINIMAL_NET)
+        model = Netlist.load(MINIMAL_NET)
         with self.assertRaises(KeyError):
             model.component("NOPE")
         with self.assertRaises(KeyError):
@@ -86,7 +86,7 @@ class NetlistEqualityTests(unittest.TestCase):
     def write(self, root: Path, name: str, body: str) -> Netlist:
         path = root / name
         path.write_text(body, encoding="utf-8")
-        return Netlist.open(path)
+        return Netlist.load(path)
 
     def test_order_codes_values_fields_and_paths_do_not_count(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -179,7 +179,7 @@ class NetlistExportTests(unittest.TestCase):
                 path = export_netlist(sch, out, kicad_cli=cli)
             self.assertEqual(path, out.resolve())
             self.assertTrue(out.is_file())
-            model = Netlist.open(out)
+            model = Netlist.load(out)
             self.assertEqual(model.source, "minimal_plant.kicad_sch")
 
     def test_obtain_parses_temp_export(self) -> None:

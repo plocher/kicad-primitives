@@ -69,13 +69,12 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
     output.mkdir()
     copy = output / path.name
     shutil.copytree(path, copy)
-    library = FootprintLibrary.open(copy)
+    library = FootprintLibrary.load(copy)
     no_op = 0
     for summary in library.summaries:
         footprint = library.footprint(summary.name)
         assert footprint.to_bytes() == summary.path.read_bytes(), "No-op byte mismatch"
         no_op += 1
-        footprint.close()
     assert not library.is_modified
     target = next(
         (s for s in library.summaries if s.version == 20260206),
@@ -105,7 +104,6 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
         assert target.path.read_bytes() == after, "Save changed preview bytes"
         assert not footprint.is_modified
         edited = target.name
-        footprint.close()
     created = "kicad_primitives_created"
     library.create(created)
     copied: str | None = None
@@ -121,8 +119,7 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
         "Directory ops lost"
     )
     assert copied is None or copied not in names, "Rename left the old file behind"
-    library.close()
-    final = FootprintLibrary.open(copy)
+    final = FootprintLibrary.load(copy)
     failures = len(final.failures)
     svg_count: int | None = None
     if cli is not None:
@@ -132,7 +129,6 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
         svg_count = _export(cli, copy, output / "svg")
         assert svg_count == len(final.summaries), "KiCad did not render every footprint"
     footprints = len(final.summaries)
-    final.close()
     assert _tree_digest(path) == digest, "Original changed during verification"
     return LibraryResult(
         str(path),

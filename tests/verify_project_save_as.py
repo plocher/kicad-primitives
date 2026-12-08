@@ -54,7 +54,7 @@ def main() -> None:
         child_path = source / "shared1.kicad_sch"
         pcb = pro.with_suffix(".kicad_pcb")
         before_path = export_netlist(sch, root / "before.net", kicad_cli=cli)
-        before = Netlist.open(before_path)
+        before = Netlist.load(before_path)
         endpoints = tuple(
             sorted(
                 (
@@ -122,7 +122,7 @@ def main() -> None:
         after_path = export_netlist(
             project.schematic_file, root / "after.net", kicad_cli=cli
         )
-        after = Netlist.open(after_path)
+        after = Netlist.load(after_path)
         assert (
             tuple(
                 sorted(

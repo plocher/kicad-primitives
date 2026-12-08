@@ -205,7 +205,7 @@ class ProjectLifecycleTests(ProjectCase):
         )
         parent_path = self.root / "Parent.kicad_sym"
         parent_path.write_bytes(b'(kicad_symbol_lib (version 20251024) (symbol "R"))')
-        parent = SymbolLibrary.open(parent_path)
+        parent = SymbolLibrary.load(parent_path)
         project = Project.open(self.pro)
         sheet = project.schematic().files[0]
         embedded = sheet.embedded_symbol("Device:R")
@@ -220,7 +220,6 @@ class ProjectLifecycleTests(ProjectCase):
         ):
             with self.assertRaises(RuntimeError):
                 action()
-        parent.discard()
 
     def test_save_ignores_files_that_were_never_opened(self) -> None:
         project, child = self.hierarchy()

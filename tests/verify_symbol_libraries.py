@@ -130,7 +130,7 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
     output.mkdir()
     baseline = output / path.name
     baseline.write_bytes(original)
-    library = SymbolLibrary.open(baseline)
+    library = SymbolLibrary.load(baseline)
     assert library.to_bytes() == original, "No-op byte mismatch"
     library.save()
     for symbol in library.symbols:
@@ -163,7 +163,7 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
     for i, (name, key) in enumerate(targets):
         edited_path = output / f"edit-{i}.kicad_sym"
         edited_path.write_bytes(original)
-        edited = SymbolLibrary.open(edited_path)
+        edited = SymbolLibrary.load(edited_path)
         old = edited.symbol(name).attribute(key).value
         edited.symbol(name).set_attribute(key, old + " [first edit]")
         value = (old + " " if old else "") + '[slice proof: "quoted" café \\ path]'
@@ -187,8 +187,8 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
         if cli is not None:
             first, stable = _upgrade(cli, edited_path)
             assert stable, "Edited second resave is unstable"
-            normalized_original = SymbolLibrary.open(baseline)
-            normalized_edit = SymbolLibrary.open(edited_path)
+            normalized_original = SymbolLibrary.load(baseline)
+            normalized_edit = SymbolLibrary.load(edited_path)
             assert normalized_edit.symbol(name).attribute(key).value == value
             normalized_old = normalized_original.symbol(name).attribute(key).value
             delta_only = _only_delta(
@@ -198,7 +198,6 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
                 "Normalization introduced changes beyond the required edit"
             )
         cases.append(CaseResult(name, key, True, first, stable, delta_only))
-        edited.close()
     assert sha256(path.read_bytes()).hexdigest() == digest, (
         "Original changed during verification"
     )

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 
 class StaleSymbolError(SymbolLibraryError, RuntimeError):
-    """An owned editable object was deleted or its library was closed."""
+    """An owned editable object was deleted from its library."""
 
 
 class Symbol:
@@ -42,7 +42,7 @@ class Symbol:
 
     def _check(self) -> None:
         if not self._alive:
-            raise StaleSymbolError("Symbol is deleted or its library is closed")
+            raise StaleSymbolError("Symbol has been deleted")
 
     def _refresh(self, data: _SymbolData) -> None:
         self._data = data

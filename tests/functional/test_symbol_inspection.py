@@ -64,12 +64,12 @@ class LibraryCase(unittest.TestCase):
     def library(self, contents: str) -> SymbolLibrary:
         """Open literal test content without changing its layout."""
         self.path.write_bytes(contents.encode("utf-8"))
-        return SymbolLibrary.open(self.path)
+        return SymbolLibrary.load(self.path)
 
 
 class DonorInspectionTests(unittest.TestCase):
     def test_pin_contracts_from_unchanged_older_donor_fixture(self) -> None:
-        library = SymbolLibrary.open(FIXTURES / "minimal_railroad.kicad_sym")
+        library = SymbolLibrary.load(FIXTURES / "minimal_railroad.kicad_sym")
         self.assertEqual(library.version, 20231618)
         for name, reference, pins in (
             ("IRJ", "B", {("1", "A"), ("2", "B")}),
@@ -90,7 +90,7 @@ class DonorInspectionTests(unittest.TestCase):
         library.save()  # A clean save writes nothing, whatever the format.
 
     def test_overview_fields_units_and_escaping(self) -> None:
-        library = SymbolLibrary.open(FIXTURES / "overview.kicad_sym")
+        library = SymbolLibrary.load(FIXTURES / "overview.kicad_sym")
         self.assertEqual([s.name for s in library.symbols], ["Gadget", "Marker"])
         gadget = library.symbol("Gadget")
         for key, expected in (
@@ -228,7 +228,7 @@ class StructuralInspectionTests(LibraryCase):
                 self.library(content)
         self.path.write_bytes(b"\xff")
         with self.assertRaises(InvalidLibraryError):
-            SymbolLibrary.open(self.path)
+            SymbolLibrary.load(self.path)
 
     def test_future_format_rejected_and_missing_symbol_is_explicit(self) -> None:
         with self.assertRaises(UnsupportedOperationError):

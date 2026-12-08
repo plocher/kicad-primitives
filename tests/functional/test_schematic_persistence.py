@@ -282,11 +282,10 @@ class SchematicSaveTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.root_path.stat().st_mode), 0o640)
 
     def test_layer_zero_sheet_file_save_runs_no_hierarchy_policy(self) -> None:
-        sheet = SheetFile.open(self.a_path)
+        sheet = SheetFile.load(self.a_path)
         sheet.symbol("R2").set_attribute("Value", "2K")
         sheet.save()
         self.assertIn(b'"2K"', self.a_path.read_bytes())
-        sheet.close()
 
 
 if __name__ == "__main__":

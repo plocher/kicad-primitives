@@ -151,7 +151,6 @@ class PortableUriTests(unittest.TestCase):
         self.assertEqual(entry.uri, "${KIPRJMOD}/Local.pretty")
         self.assertEqual(entry.resolved_path, library)
         self.assertFalse(table.path.exists())
-        table.discard()
 
 
 if __name__ == "__main__":
