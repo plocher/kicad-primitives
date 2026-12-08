@@ -11,7 +11,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from kicad_primitives.footprints import FootprintLibrary
 from kicad_primitives.kicad import KiCad
 from kicad_primitives.tables import (
     LibraryTable,
@@ -163,10 +162,7 @@ class PathToUriTests(unittest.TestCase):
         self.assertEqual(entry.uri, "${KIPRJMOD}/Local.pretty")
         variables = dict(self.variables, KIPRJMOD=str(self.project))
         self.assertEqual(uri_to_path(entry.uri, variables), library)
-        with self.assertRaises(LibraryTablesError):
-            _ = entry.resolved_path  # a lone table has no root values
-        with self.assertRaises(LibraryTablesError):
-            table.add(FootprintLibrary.load(library))
+        self.assertFalse(hasattr(table, "add"))  # registration is level 1
         with self.assertRaises(LibraryTablesError):
             uri_to_path("relative.pretty", variables)
         self.assertEqual(
@@ -181,19 +177,27 @@ class PathToUriTests(unittest.TestCase):
         footprints = self.root_model.footprint_libraries
         library = footprints.load(library_path)
         self.assertIsNone(footprints.nickname_of(library))
-        entry = self.root_model.footprint_table.add(library)
+        entry = footprints.add(library)
         self.assertEqual(
             (entry.nickname, entry.uri),
             ("Resistor_SMD", "${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty"),
         )
-        self.assertEqual(entry.resolved_path, library_path)
+        self.assertEqual(footprints.entry("Resistor_SMD").resolved_path, library_path)
         self.assertEqual(footprints.nickname_of(library), "Resistor_SMD")
         self.assertIs(footprints["Resistor_SMD"], library)
         self.assertFalse(self.root_model.footprint_table.path.exists())
         with self.assertRaises(TypeError):
-            self.root_model.symbol_table.add(library)  # type: ignore[arg-type]
+            self.root_model.symbol_libraries.add(library)  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
-            self.root_model.footprint_table.add(library)  # duplicate nickname
+            footprints.add(library)  # duplicate nickname
+        with self.assertRaises(ValueError):
+            footprints.add(library, "Other", table=self.root_model.symbol_table)
+        with self.assertRaises(ValueError):  # a table not joined to this root
+            footprints.add(
+                library,
+                "Other",
+                table=LibraryTable.empty(self.root / "fp-lib-table", "footprint"),
+            )
 
 
 if __name__ == "__main__":

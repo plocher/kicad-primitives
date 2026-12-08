@@ -210,7 +210,10 @@ class KiCadRootTests(RootCase):
         self.assertNotIn("KICAD_FROM_PROCESS", root.path_variables)
         self.assertEqual(root.config_dir, self.root / "absent")
         self.assertEqual(root.base_directory, self.root)
-        self.assertEqual((symbols.scope, footprints.scope), ("global", "global"))
+        self.assertEqual(
+            (root.scope_of(symbols), root.scope_of(footprints)), ("global", "global")
+        )
+        self.assertFalse(hasattr(symbols, "scope"))  # level 0 has no membership
         self.assertFalse((self.root / "absent").exists())
 
     def test_begin_defaults_read_the_process_once(self) -> None:
@@ -277,8 +280,8 @@ class KiCadRootTests(RootCase):
         self.assertEqual(
             [t.path.name for t in tables], ["sym-lib-table", "nested-sym-table"]
         )
-        self.assertIs(root.symbol_table.entry("Bundle").included_table, tables[1])
-        self.assertEqual(tables[1].scope, "global")
+        self.assertEqual(root.scope_of(tables[1]), "global")
+        self.assertIsNone(root.scope_of(LibraryTable.load(tables[1].path)))
 
 
 class SymbolLibrariesTests(RootCase):
@@ -320,7 +323,7 @@ class SymbolLibrariesTests(RootCase):
             root.symbol_libraries["Parts"],
         )
         self.assertEqual((self.config / "sym-lib-table").read_bytes(), before)
-        root.symbol_table.add(library)
+        root.symbol_libraries.add(library)
         self.assertEqual(root.symbol_libraries.nickname_of(library), "Extra")
         self.assertEqual((self.config / "sym-lib-table").read_bytes(), before)
         with self.assertRaises(ValueError):

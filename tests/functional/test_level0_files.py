@@ -330,9 +330,7 @@ class EmptyModelTests(unittest.TestCase):
 
     def test_save_creates_the_file_and_a_load_reads_it_back(self) -> None:
         table = LibraryTable.empty(self.root / "fp-lib-table", "footprint")
-        self.assertEqual(
-            (table.library_type, table.scope, table.entries), ("footprint", None, ())
-        )
+        self.assertEqual((table.library_type, table.entries), ("footprint", ()))
         table.add_entry("Parts", "/parts.pretty")
         table.save()
         self.assertEqual(

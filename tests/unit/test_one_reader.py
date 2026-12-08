@@ -62,6 +62,21 @@ class OneReaderTests(unittest.TestCase):
         project.assert_called_once_with(self.project / "demo.kicad_pro")
         self.assertEqual(dict(demo.text_variables), {"REV": "B"})
 
+    def test_erc_snapshot_walks_tables_through_the_level_one_set(self) -> None:
+        demo = Project.open(self.project)
+        variables = _erc_context._variables(demo, self.home)
+        with patch.object(
+            kicad._TableSet, "leaves", autospec=True, side_effect=kicad._TableSet.leaves
+        ) as leaves:
+            _erc_context._snapshot_kind(
+                demo, self.home, variables, "symbol", "sym_lib_table", ".kicad_sym"
+            )
+        leaves.assert_called_once()
+        self.assertTrue(leaves.call_args.kwargs["strict"])
+        for name in ("_path", "_resolve_entry_path"):
+            self.assertFalse(hasattr(_erc_context, name), name)
+        self.assertFalse(hasattr(tables, "_resolve_entry_path"))
+
     def test_the_old_private_readers_are_gone(self) -> None:
         for name in ("_detect_config_home", "_config_home_candidates"):
             self.assertFalse(hasattr(tables, name), name)

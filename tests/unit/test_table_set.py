@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from kicad_primitives.kicad import _merge_path_variables, _TableSet
+from kicad_primitives.kicad import SymbolLibraries, _merge_path_variables, _TableSet
 from kicad_primitives.symbols import SymbolLibrary
 from kicad_primitives.tables import LibraryTable
 
@@ -100,7 +100,7 @@ class ScopedTableSetTests(unittest.TestCase):
         table = LibraryTable.empty(self.project / "sym-lib-table", "symbol")
         tables.join(table, "project")
         library = SymbolLibrary.empty(self.project / "libs" / "Local.kicad_sym")
-        entry = table.add(library)
+        entry = SymbolLibraries(tables).add(library, table=table)
         self.assertEqual(
             (entry.nickname, entry.uri), ("Local", "${KIPRJMOD}/libs/Local.kicad_sym")
         )
