@@ -2,7 +2,7 @@
 
 Level-0 building blocks (ADR 0010 D3). Each call does one job:
 :func:`config_home_hint`, :func:`default_config_base`,
-:func:`versioned_config_dirs`, :func:`installed_kicad_version`, and the
+:func:`versioned_config_dirs`, :func:`kicad_cli_version`, and the
 :data:`TARGET_KICAD_VERSION` constant. KiCad's rule that combines them is
 level 1, in :mod:`kicad_primitives.kicad`. :class:`Settings` is the model of
 one ``kicad_common.json`` file. Settings are plain data. This module reads no
@@ -24,20 +24,22 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NoReturn
 
-from ._kicad_cli import KicadCliNotFoundError, resolve_kicad_cli
+from ._kicad_cli import KicadCliConfigError, KicadCliNotFoundError, resolve_kicad_cli
 from ._not_implemented import OperationNotImplementedError
 
 __all__ = [
     "TARGET_KICAD_VERSION",
     "AutoBackup",
+    "ConfigDirInfo",
     "InvalidSettingsError",
+    "KicadCliConfigError",
     "KicadCliNotFoundError",
     "KicadVersionError",
     "OperationNotImplementedError",
     "Settings",
     "config_home_hint",
     "default_config_base",
-    "installed_kicad_version",
+    "kicad_cli_version",
     "versioned_config_dirs",
 ]
 
@@ -46,6 +48,24 @@ TARGET_KICAD_VERSION = "10.0"
 
 _VERSION_NAME = re.compile(r"(\d+)\.(\d+)")
 _VERSION_OUTPUT = re.compile(r"^\s*(\d+)\.(\d+)")
+_VERSION_CACHE: dict[Path, str] = {}
+
+
+@dataclass(frozen=True)
+class ConfigDirInfo:
+    """One ``major.minor`` configuration directory, as it is on disk now.
+
+    ``modified`` is the directory's ``st_mtime``. The three flags tell
+    whether ``sym-lib-table``, ``fp-lib-table``, and ``kicad_common.json``
+    are files in it. The record picks nothing; a client applies its own rule.
+    """
+
+    version: str
+    path: Path
+    modified: float
+    has_sym_lib_table: bool
+    has_fp_lib_table: bool
+    has_kicad_common: bool
 
 
 class InvalidSettingsError(ValueError):
@@ -85,35 +105,54 @@ def default_config_base() -> Path:
     return (Path(xdg) if xdg else Path.home() / ".config") / "kicad"
 
 
-def versioned_config_dirs(base: str | PathLike[str]) -> tuple[Path, ...]:
-    """List the ``major.minor`` directories that exist under *base*, newest first.
+def versioned_config_dirs(base: str | PathLike[str]) -> tuple[ConfigDirInfo, ...]:
+    """List the ``major.minor`` directories under *base*, newest version first.
 
     Only directories whose whole name is ``N.M`` count; a missing *base*
-    gives an empty tuple. The call reads no file inside the directories.
+    gives an empty tuple. Each :class:`ConfigDirInfo` says what the directory
+    holds; the list picks nothing. The result is not cached.
     """
     location = Path(base).expanduser().absolute()
     if not location.is_dir():
         return ()
-    found: list[tuple[int, int, Path]] = []
+    found: list[tuple[int, int, ConfigDirInfo]] = []
     for child in location.iterdir():
         match = _VERSION_NAME.fullmatch(child.name)
-        if match is not None and child.is_dir():
-            found.append((int(match.group(1)), int(match.group(2)), child))
-    return tuple(path for _, _, path in sorted(found, reverse=True))
+        if match is None or not child.is_dir():
+            continue
+        info = ConfigDirInfo(
+            version=child.name,
+            path=child,
+            modified=child.stat().st_mtime,
+            has_sym_lib_table=(child / "sym-lib-table").is_file(),
+            has_fp_lib_table=(child / "fp-lib-table").is_file(),
+            has_kicad_common=(child / "kicad_common.json").is_file(),
+        )
+        found.append((int(match.group(1)), int(match.group(2)), info))
+    return tuple(
+        info for _, _, info in sorted(found, key=lambda f: f[:2], reverse=True)
+    )
 
 
-def installed_kicad_version(kicad_cli: str | PathLike[str] | None = None) -> str:
+def kicad_cli_version(
+    kicad_cli: str | PathLike[str] | None = None, *, use_cache: bool = True
+) -> str:
     """Run ``kicad-cli --version`` and return the ``major.minor`` it reports.
 
-    *kicad_cli* is an explicit executable; otherwise ADR 0007 discovery
-    finds one (``KICAD_CLI``, platform defaults, then ``PATH``). This call
-    runs KiCad; that is its stated purpose.
+    Running KiCad is the stated job of this call. *kicad_cli* is an explicit
+    executable; otherwise ADR 0007 discovery finds one (``KICAD_CLI``,
+    platform defaults, then ``PATH``). The result is cached per process, keyed
+    by the resolved executable; ``use_cache=False`` runs it again and stores
+    the fresh result. Failures are not cached.
 
     Raises:
-        KicadCliNotFoundError: no usable ``kicad-cli`` was found.
+        KicadCliConfigError: the explicit path or ``KICAD_CLI`` is not usable.
+        KicadCliNotFoundError: nothing configured, and discovery found nothing.
         KicadVersionError: ``kicad-cli`` failed or printed no version.
     """
     cli = resolve_kicad_cli(None if kicad_cli is None else Path(kicad_cli))
+    if use_cache and cli in _VERSION_CACHE:
+        return _VERSION_CACHE[cli]
     try:
         result = subprocess.run(
             [str(cli), "--version"],
@@ -129,7 +168,9 @@ def installed_kicad_version(kicad_cli: str | PathLike[str] | None = None) -> str
             f"kicad-cli --version failed ({result.returncode}): "
             f"{result.stderr or result.stdout}"
         )
-    return _major_minor(result.stdout)
+    version = _major_minor(result.stdout)
+    _VERSION_CACHE[cli] = version
+    return version
 
 
 def _major_minor(output: str) -> str:

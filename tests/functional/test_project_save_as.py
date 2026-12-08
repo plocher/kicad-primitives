@@ -13,6 +13,8 @@ from kicad_primitives.projects import (
     Project,
     ProjectLifecycleError,
 )
+from kicad_primitives.settings import kicad_cli_version
+from tests.kicad_stub import use_fake_kicad_cli
 
 _ROOT = "00000000-0000-4000-8000-000000000001"
 _PLACED = "00000000-0000-4000-8000-000000000002"
@@ -54,6 +56,7 @@ class ProjectSaveAsTests(unittest.TestCase):
         environment = patch.dict(os.environ, {"KICAD_CONFIG_HOME": str(self.config)})
         environment.start()
         self.addCleanup(environment.stop)
+        use_fake_kicad_cli(self, self.root)  # save-as asks kicad-cli (level 1)
 
     def hierarchy(self, filename: str = "sub/child.kicad_sch") -> Path:
         """Create explicit owned and foreign instance paths for a child file."""
@@ -93,6 +96,9 @@ class ProjectSaveAsTests(unittest.TestCase):
             f'(project "Old" (path "/{_ROOT}"'.encode(),
             f'(project "New" (path "/{_ROOT}"'.encode(),
         )
+        # Save-as asks kicad-cli for its version once (level 1, cached per
+        # process); warm the cache so that the save-as itself runs nothing.
+        kicad_cli_version()
         with patch(
             "subprocess.run", side_effect=AssertionError("save-as ran a command")
         ):

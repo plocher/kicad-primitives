@@ -42,7 +42,7 @@ class OneReaderTests(unittest.TestCase):
     def test_kicad_load_finds_the_config_dir_through_config_dir(self) -> None:
         with patch.object(kicad, "config_dir", return_value=self.home) as find:
             root = kicad.KiCad.load(version="10.0")
-        find.assert_called_once_with("10.0", kicad_cli=None)
+        find.assert_called_once_with("10.0", kicad_cli=None, use_cache=True)
         self.assertEqual(root.config_dir, self.home)
 
     def test_tables_module_reads_no_settings_or_project_file(self) -> None:

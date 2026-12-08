@@ -12,6 +12,13 @@ class KicadCliNotFoundError(RuntimeError):
     """No usable kicad-cli executable could be resolved."""
 
 
+class KicadCliConfigError(KicadCliNotFoundError):
+    """An explicit path or ``KICAD_CLI`` is set but is not a usable executable.
+
+    A configuration error of the caller, distinct from "nothing installed".
+    """
+
+
 _PLATFORM_CANDIDATES: dict[str, tuple[Path, ...]] = {
     "darwin": (
         Path("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"),
@@ -41,14 +48,14 @@ def resolve_kicad_cli(explicit: str | Path | None = None) -> Path:
     if explicit is not None:
         path = Path(explicit).expanduser()
         if not _is_executable(path):
-            raise KicadCliNotFoundError(f"kicad-cli not executable: {path}")
+            raise KicadCliConfigError(f"kicad-cli not executable: {path}")
         return path.resolve()
 
     env = os.environ.get("KICAD_CLI")
     if env:
         path = Path(env).expanduser()
         if not _is_executable(path):
-            raise KicadCliNotFoundError(f"KICAD_CLI is not executable: {path}")
+            raise KicadCliConfigError(f"KICAD_CLI is not executable: {path}")
         return path.resolve()
 
     for candidate in _PLATFORM_CANDIDATES.get(sys.platform, ()):

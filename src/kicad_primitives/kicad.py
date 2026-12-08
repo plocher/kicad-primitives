@@ -24,11 +24,12 @@ from . import _footprint_parse, _symbol_persist
 from .footprints import Footprint, FootprintLibrary, _require_name
 from .settings import (
     TARGET_KICAD_VERSION,
+    KicadCliConfigError,
     KicadCliNotFoundError,
     Settings,
     config_home_hint,
     default_config_base,
-    installed_kicad_version,
+    kicad_cli_version,
     versioned_config_dirs,
 )
 from .symbols import SymbolLibrary
@@ -66,42 +67,43 @@ def kicad_version(
     version: str | None = None,
     *,
     kicad_cli: str | PathLike[str] | None = None,
-    ask_kicad: bool = True,
+    use_cache: bool = True,
 ) -> str:
     """Return the KiCad ``major.minor`` version whose configuration applies.
 
     An explicit *version* wins and runs nothing. Otherwise the order is
-    (owner, 2026-12-08): the installed KiCad's version, from
-    ``kicad-cli --version``; else the newest ``N.M`` directory under the
-    config base (``KICAD_CONFIG_HOME``, else the platform base); else
-    :data:`~kicad_primitives.settings.TARGET_KICAD_VERSION`.
-
-    With ``ask_kicad=True`` this call may run ``kicad-cli`` (*kicad_cli*, or
-    ADR 0007 discovery). A missing ``kicad-cli`` falls through to the next
-    step. ``ask_kicad=False`` skips the first step and runs nothing.
+    (owner, 2026-12-08): A, the installed KiCad's version
+    (:func:`~kicad_primitives.settings.kicad_cli_version`, which may run
+    ``kicad-cli --version``; *use_cache* passes through); else C, the
+    newest ``N.M`` directory under the config base (``KICAD_CONFIG_HOME``,
+    else the platform base), with tables or not, as KiCad 10 does; else B,
+    :data:`~kicad_primitives.settings.TARGET_KICAD_VERSION`. A falls through
+    only when nothing is configured and discovery finds no ``kicad-cli``.
 
     Raises:
         ValueError: *version* is not ``major.minor``.
+        KicadCliConfigError: *kicad_cli* or ``KICAD_CLI`` is not usable.
         KicadVersionError: ``kicad-cli`` was found but reported no version.
     """
     if version is not None:
         if not isinstance(version, str) or not _VERSION.fullmatch(version):
             raise ValueError(f"KiCad version must be major.minor: {version!r}")
         return version
-    if ask_kicad:
-        try:
-            return installed_kicad_version(kicad_cli)
-        except KicadCliNotFoundError:
-            pass
+    try:
+        return kicad_cli_version(kicad_cli, use_cache=use_cache)
+    except KicadCliConfigError:
+        raise
+    except KicadCliNotFoundError:
+        pass
     found = versioned_config_dirs(_config_base())
-    return found[0].name if found else TARGET_KICAD_VERSION
+    return found[0].version if found else TARGET_KICAD_VERSION
 
 
 def config_dir(
     version: str | None = None,
     *,
     kicad_cli: str | PathLike[str] | None = None,
-    ask_kicad: bool = True,
+    use_cache: bool = True,
 ) -> Path:
     """Return the KiCad configuration directory; read no file and create nothing.
 
@@ -109,15 +111,16 @@ def config_dir(
     ``KICAD_CONFIG_HOME`` plus the version directory when the hint is set,
     else the platform base plus the version directory. The version comes
     from :func:`kicad_version` with the same arguments, so this call may run
-    ``kicad-cli --version`` unless *version* is given or ``ask_kicad`` is
-    false. A test or a converter that must not depend on the machine passes
-    its own directory instead of calling this.
+    ``kicad-cli --version`` unless *version* is given. A test or a converter
+    that must not depend on the machine passes its own directory, or an
+    explicit *version*, or a stand-in ``kicad_cli``.
 
     Raises:
         ValueError: *version* is not ``major.minor``.
+        KicadCliConfigError: *kicad_cli* or ``KICAD_CLI`` is not usable.
         KicadVersionError: ``kicad-cli`` was found but reported no version.
     """
-    chosen = kicad_version(version, kicad_cli=kicad_cli, ask_kicad=ask_kicad)
+    chosen = kicad_version(version, kicad_cli=kicad_cli, use_cache=use_cache)
     return (_config_base() / chosen).resolve()
 
 
@@ -441,6 +444,7 @@ class KiCad:
         version: str | None = None,
         *,
         kicad_cli: str | PathLike[str] | None = None,
+        use_cache: bool = True,
     ) -> KiCad:
         """Find the config directory, load its three files, and call :meth:`begin`.
 
@@ -458,7 +462,7 @@ class KiCad:
             KicadVersionError: ``kicad-cli`` was found but reported no version.
         """
         directory = (
-            config_dir(version, kicad_cli=kicad_cli)
+            config_dir(version, kicad_cli=kicad_cli, use_cache=use_cache)
             if config_home is None
             else Path(config_home).expanduser().resolve()
         )

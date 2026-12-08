@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from kicad_primitives.projects import Project
+from tests.kicad_stub import use_fake_kicad_cli
 
 SHEET = (
     '(kicad_sch (version 20260306) (uuid "00000000-0000-4000-8000-000000000001")'
@@ -27,6 +28,7 @@ class LockQueryTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve() / "board"
         self.root.mkdir()
+        use_fake_kicad_cli(self, self.root.parent)  # save-as asks kicad-cli
         (self.root / "board.kicad_pro").write_text(
             json.dumps({"meta": {"version": 1}}), encoding="utf-8"
         )

@@ -16,6 +16,7 @@ from kicad_primitives.schematics import (
     UnsupportedSchematicOperationError,
 )
 from tests.functional.test_schematic_editing import SOURCE
+from tests.kicad_stub import fake_kicad_cli
 
 ROOT_UUID = "11111111-1111-4111-8111-111111111111"
 SHEET_UUID = "22222222-2222-4222-8222-222222222222"
@@ -274,7 +275,8 @@ class ProjectErcTests(unittest.TestCase):
             with self.subTest(row=row):
                 table.write_text(f"(sym_lib_table {row})", encoding="utf-8")
                 with self.assertRaises(ErcContextError):
-                    self.project.erc(kicad_cli=self.directory / "must-not-run")
+                    # A stand-in answers --version; ERC must fail before "sch erc".
+                    self.project.erc(kicad_cli=fake_kicad_cli(self.directory))
 
     def test_nonzero_status_never_becomes_findings_even_with_valid_report(self) -> None:
         for status in (1, 2, 5, 139):

@@ -29,13 +29,15 @@ from kicad_primitives.schematics import SheetFile
 from kicad_primitives.settings import (
     TARGET_KICAD_VERSION,
     AutoBackup,
+    ConfigDirInfo,
     InvalidSettingsError,
+    KicadCliConfigError,
     KicadCliNotFoundError,
     KicadVersionError,
     Settings,
     config_home_hint,
     default_config_base,
-    installed_kicad_version,
+    kicad_cli_version,
     versioned_config_dirs,
 )
 from kicad_primitives.symbols import SymbolLibrary
@@ -104,10 +106,31 @@ class ConfigDirPieceTests(unittest.TestCase):
         for name in ("8.0", "10.0", "9.0", "10.99", "OLDNINE", "7"):
             (self.root / name).mkdir()
         (self.root / "11.0").write_text("a file, not a directory", encoding="utf-8")
+        found = versioned_config_dirs(self.root)
         self.assertEqual(
-            versioned_config_dirs(self.root),
-            tuple(self.root / n for n in ("10.99", "10.0", "9.0", "8.0")),
+            [info.version for info in found], ["10.99", "10.0", "9.0", "8.0"]
         )
+        self.assertTrue(all(isinstance(info, ConfigDirInfo) for info in found))
+        self.assertEqual(found[1].path, self.root / "10.0")
+
+    def test_versioned_config_dirs_annotates_and_picks_nothing(self) -> None:
+        (self.root / "9.0").mkdir()
+        (self.root / "9.0" / "fp-lib-table").write_text("(fp_lib_table)")
+        (self.root / "9.0" / "kicad_common.json").write_text("{}")
+        (self.root / "10.0").mkdir()
+        newest, older = versioned_config_dirs(self.root)
+        self.assertEqual(
+            (newest.version, newest.has_sym_lib_table, newest.has_fp_lib_table),
+            ("10.0", False, False),
+        )
+        self.assertFalse(newest.has_kicad_common)
+        self.assertEqual(
+            (older.has_sym_lib_table, older.has_fp_lib_table, older.has_kicad_common),
+            (False, True, True),
+        )
+        self.assertEqual(older.modified, (self.root / "9.0").stat().st_mtime)
+        with self.assertRaises(AttributeError):
+            newest.version = "x"  # type: ignore[misc]
 
     @unittest.skipIf(platform.system() == "Windows", "HOME layout is POSIX")
     def test_default_config_base_is_the_platform_kicad_directory(self) -> None:
@@ -132,23 +155,37 @@ class ConfigDirPieceTests(unittest.TestCase):
         ):
             with self.subTest(output=output):
                 cli = _fake_cli(self.root, f'test "$1" = --version && echo {output}')
-                self.assertEqual(installed_kicad_version(cli), expected)
+                self.assertEqual(kicad_cli_version(cli, use_cache=False), expected)
 
     @unittest.skipIf(platform.system() == "Windows", "shell stand-in is POSIX")
     def test_installed_version_failures_are_distinct(self) -> None:
-        with self.assertRaises(KicadCliNotFoundError):
-            installed_kicad_version(self.root / "missing")
+        with self.assertRaises(KicadCliConfigError):
+            kicad_cli_version(self.root / "missing")
         for body in ("echo not-a-version", "echo 10.0.1; exit 3"):
             with self.subTest(body=body), self.assertRaises(KicadVersionError):
-                installed_kicad_version(_fake_cli(self.root, body))
+                kicad_cli_version(_fake_cli(self.root, body), use_cache=False)
 
     def test_installed_version_uses_adr_0007_discovery(self) -> None:
         os.environ["KICAD_CLI"] = str(self.root / "missing")
+        with self.assertRaises(KicadCliConfigError):  # set but invalid
+            kicad_cli_version()
+        os.environ.pop("KICAD_CLI")
         with (
+            patch("kicad_primitives._kicad_cli._PLATFORM_CANDIDATES", {}),
             patch("kicad_primitives._kicad_cli.shutil.which", return_value=None),
-            self.assertRaises(KicadCliNotFoundError),
+            self.assertRaises(KicadCliNotFoundError) as caught,
         ):
-            installed_kicad_version()
+            kicad_cli_version()
+        self.assertNotIsInstance(caught.exception, KicadCliConfigError)
+
+    @unittest.skipIf(platform.system() == "Windows", "shell stand-in is POSIX")
+    def test_version_is_cached_per_executable_until_use_cache_false(self) -> None:
+        cli = _fake_cli(self.root, "echo 9.0.1")
+        self.assertEqual(kicad_cli_version(cli, use_cache=False), "9.0")
+        _fake_cli(self.root, "echo 10.0.7")
+        self.assertEqual(kicad_cli_version(cli), "9.0")  # cached
+        self.assertEqual(kicad_cli_version(cli, use_cache=False), "10.0")
+        self.assertEqual(kicad_cli_version(cli), "10.0")  # fresh result stored
 
 
 class SettingsTests(unittest.TestCase):

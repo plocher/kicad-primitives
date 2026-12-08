@@ -15,7 +15,7 @@ The package remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** `KiCad.begin(settings, symbol_table, footprint_table, *, environment=None, base_directory=None)`; `KiCad.load(config_home=None, version=None, *, kicad_cli=None)`; `settings`, `config_dir`, `path_variables`, `base_directory`, `symbol_table`, `footprint_table`, `symbol_tables`, `footprint_tables`, `symbol_libraries`, `footprint_libraries`.
+- **Supported:** `KiCad.begin(settings, symbol_table, footprint_table, *, environment=None, base_directory=None)`; `KiCad.load(config_home=None, version=None, *, kicad_cli=None, use_cache=True)`; `settings`, `config_dir`, `path_variables`, `base_directory`, `symbol_table`, `footprint_table`, `symbol_tables`, `footprint_tables`, `symbol_libraries`, `footprint_libraries`.
 - **Supported, collections:** `nicknames`, `entries`, `entry(nickname)`, `nickname in coll`, `coll[nickname]`, `coll.load(path)`, `coll.nickname_of(library)`, `coll.loaded`; `footprint_libraries.is_modified`.
 - **Supported, `LoadedFootprintLibrary`:** `contents`, `path`, `name`, `footprint(name)`, `footprints`, `is_modified`, `rename(old, new)`, `delete(name)`.
 - **Supported, tables:** `table.add(library, nickname=None)` on a table that joined a root ([tables.md](tables.md#register-a-library)).
@@ -51,9 +51,9 @@ root = KiCad.load("/path/to/kicad/10.0")
 - `base_directory` is the base for relative URIs. KiCad uses the working directory. With `None`, a relative URI raises `LibraryTablesError` when it is resolved.
 - Nested table files load on first use, not in `begin`.
 
-`KiCad.load(config_home=None, version=None, *, kicad_cli=None)` does the level-0 steps:
+`KiCad.load(config_home=None, version=None, *, kicad_cli=None, use_cache=True)` does the level-0 steps:
 
-1. The config directory is `config_home`, or `config_dir(version, kicad_cli=kicad_cli)`. That call can run `kicad-cli --version` (the full version order of [settings.md](settings.md#the-configuration-directory-level-1)).
+1. The config directory is `config_home`, or `config_dir(version, kicad_cli=kicad_cli, use_cache=use_cache)`. That call can run `kicad-cli --version` (cached per process) (the full version order of [settings.md](settings.md#the-configuration-directory-level-1)).
 2. It loads `kicad_common.json`, `sym-lib-table`, and `fp-lib-table`. A missing file gives an empty model, so an empty directory works. An invalid `kicad_common.json` raises `InvalidSettingsError`.
 3. It reads the process environment and the working directory, and calls `begin`.
 
