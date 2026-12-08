@@ -14,8 +14,7 @@ The package remains pre-alpha (`0.0.0` informational).
 ## Surface (ADR 0006 A)
 
 - **Supported:** `find_config_dir()`; `Settings.load(path)`; `Settings.empty(path)`; `path`, `path_variables`, `auto_backup`, and `data`.
-- **Defined, explicit failure:** a missing file (`FileNotFoundError`); a file that is not UTF-8 JSON with an object at the root (`InvalidSettingsError`).
-- **Interim gap:** `Settings` is read-only. It has no edit, no `save()`, and no `save_as()`. ADR 0010 makes every file a load and save model; the save comes when a settings editor is needed.
+- **Defined, explicit failure:** a missing file (`FileNotFoundError`); a file that is not UTF-8 JSON with an object at the root (`InvalidSettingsError`); `save()` and `save_as(path)`, which exist and raise `OperationNotImplementedError` before they touch the disk (owner, 2026-12-08). The model has no edit operations yet.
 - **Later work:** the `KiCad` root (`KiCad.begin`, `KiCad.load`) joins the settings with the global tables (#92).
 
 ## Find the configuration directory
@@ -64,15 +63,29 @@ data = settings.data                    # a deep copy of the whole JSON object
   KiCad 10.0 files can have no `format` and no `location` keys; KiCad's later settings schema adds them. The model does not invent defaults.
 - `data` returns a deep copy of the whole JSON object. A change to the copy changes nothing in the model.
 
+## Save
+
+```python
+from kicad_primitives.settings import OperationNotImplementedError
+
+try:
+    settings.save()
+except OperationNotImplementedError as exc:
+    print(exc)
+```
+
+`save()` and `save_as(path)` are part of the model's shape (ADR 0010: every file is a load and save model), but they have no implementation yet. Each raises `OperationNotImplementedError` (a `NotImplementedError`) before it reads or writes anything. A client sees the gap at once.
+
 ## Limits
 
-- Read-only: no edit and no save (see Surface).
+- No edit operations, and `save()` and `save_as()` raise (see Save).
 - Path variables here are only the file's `environment.vars`. The merge with project variables and the process environment for library resolution is in [tables.md](tables.md#path-variables).
 - `find_config_dir()` uses `KICAD_CONFIG_HOME` as the directory itself. KiCad appends its version directory (for example `KICAD_CONFIG_HOME/10.0`). This difference is a known defect for a later ticket.
 
 ## Errors
 
 - `InvalidSettingsError` (a `ValueError`): the file is not UTF-8 JSON, or its root is not a JSON object.
+- `OperationNotImplementedError` (a `NotImplementedError`): `save()` and `save_as()`. `FileKindNotImplementedError` of the placeholders is a subclass, so one `except OperationNotImplementedError` catches both kinds of gap.
 - `FileNotFoundError` and other `OSError` subclasses: the file is missing or cannot be read.
 
 ## Tests

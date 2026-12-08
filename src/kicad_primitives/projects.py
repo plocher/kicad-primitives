@@ -16,8 +16,9 @@ from dataclasses import replace
 from os import PathLike
 from pathlib import Path
 from types import MappingProxyType, TracebackType
-from typing import TYPE_CHECKING, Literal, Self, get_args
+from typing import TYPE_CHECKING, Literal, NoReturn, Self, get_args
 
+from ._not_implemented import OperationNotImplementedError
 from ._snapshot_types import ProjectSnapshot, SnapshotDocument
 
 if TYPE_CHECKING:
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
 __all__ = [
     "InvalidProjectError",
     "OnClose",
+    "OperationNotImplementedError",
     "Project",
     "ProjectBackupError",
     "ProjectFile",
@@ -71,8 +73,9 @@ class ProjectFile:
 
     A level-0 model (ADR 0010 D3). Make one with :meth:`load` or
     :meth:`empty`. It knows nothing about the sheet files, so it does not
-    apply the ``<name>.kicad_sch`` rule; :class:`Project` does. The model is
-    read-only in this release: it has no edit and no save.
+    apply the ``<name>.kicad_sch`` rule; :class:`Project` does. It has no
+    edit operations yet, and :meth:`save` and :meth:`save_as` raise
+    :class:`OperationNotImplementedError`.
     """
 
     def __init__(self, path: Path, raw: bytes, data: dict[str, object]) -> None:
@@ -115,6 +118,28 @@ class ProjectFile:
     def path(self) -> Path:
         """The file this model was loaded from, or is for."""
         return self._path
+
+    def save(self) -> NoReturn:
+        """Not implemented: raise before any disk access.
+
+        Raises:
+            OperationNotImplementedError: always; nothing is written.
+        """
+        raise OperationNotImplementedError(
+            f"ProjectFile.save is not implemented yet: {self._path}"
+        )
+
+    def save_as(self, path: str | PathLike[str]) -> NoReturn:
+        """Not implemented: raise before any disk access.
+
+        :meth:`Project.save_as` writes a copy of a whole project.
+
+        Raises:
+            OperationNotImplementedError: always; nothing is written.
+        """
+        raise OperationNotImplementedError(
+            f"ProjectFile.save_as is not implemented yet: {path}"
+        )
 
     @property
     def data(self) -> dict[str, object]:

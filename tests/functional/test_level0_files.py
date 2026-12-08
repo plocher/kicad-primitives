@@ -19,7 +19,11 @@ from kicad_primitives.placeholders import (
     Jobset,
     ProjectLocalSettings,
 )
-from kicad_primitives.projects import InvalidProjectError, ProjectFile
+from kicad_primitives.projects import (
+    InvalidProjectError,
+    OperationNotImplementedError,
+    ProjectFile,
+)
 from kicad_primitives.schematics import SheetFile
 from kicad_primitives.settings import (
     AutoBackup,
@@ -277,6 +281,52 @@ class EmptyModelTests(unittest.TestCase):
     def test_empty_table_refuses_an_unknown_library_type(self) -> None:
         with self.assertRaises(ValueError):
             LibraryTable.empty(self.root / "x", "design_block")  # type: ignore[arg-type]
+
+
+class NotImplementedSaveTests(unittest.TestCase):
+    """Settings and ProjectFile have save and save_as, which raise first."""
+
+    def test_save_and_save_as_raise_before_touching_disk(self) -> None:
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            settings_path = root / "kicad_common.json"
+            settings_path.write_text(json.dumps(COMMON), encoding="utf-8")
+            project_path = root / "board.kicad_pro"
+            project_path.write_text(json.dumps(PROJECT), encoding="utf-8")
+            models = (
+                Settings.load(settings_path),
+                Settings.empty(root / "absent" / "kicad_common.json"),
+                ProjectFile.load(project_path),
+                ProjectFile.empty(root / "absent" / "new.kicad_pro"),
+            )
+            before = {p: p.read_bytes() for p in (settings_path, project_path)}
+            for model in models:
+                for call, name in (
+                    (model.save, "save"),
+                    (lambda m=model: m.save_as(root / "copy"), "save_as"),
+                ):
+                    with (
+                        self.subTest(kind=type(model).__name__, call=name),
+                        self.assertRaises(OperationNotImplementedError) as caught,
+                    ):
+                        call()
+                    self.assertNotIsInstance(
+                        caught.exception, FileKindNotImplementedError
+                    )
+                    self.assertIn(
+                        f"{type(model).__name__}.{name}", str(caught.exception)
+                    )
+            self.assertEqual({p: p.read_bytes() for p in before}, before)
+            self.assertEqual(
+                sorted(p.name for p in root.iterdir()),
+                ["board.kicad_pro", "kicad_common.json"],
+            )
+
+    def test_one_class_catches_every_not_implemented_gap(self) -> None:
+        self.assertTrue(
+            issubclass(FileKindNotImplementedError, OperationNotImplementedError)
+        )
+        self.assertTrue(issubclass(OperationNotImplementedError, NotImplementedError))
 
 
 class PlaceholderTests(unittest.TestCase):

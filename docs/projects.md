@@ -18,7 +18,7 @@ The package remains pre-alpha (`0.0.0` informational).
 
 - **Supported:** open a project; root sheet files from `top_level_sheets`; read-only `text_variables`; the owned `Schematic`; `save()`, `close()` with `on_close`, `discard()`, and `with`; `backup()`; `save_as()`; lock queries; pending-snapshot `erc()`, `netlist()`, and `export_svgs()`. Level 0: `ProjectFile.load(path)` and `ProjectFile.empty(path)` with `path`, `top_level_sheets`, `text_variables`, and `data`.
 - **Defined, explicit failure:** no or several `*.kicad_pro` files; a missing root sheet file; `on_close="raise"` with unsaved changes; save-as outside the bounded relocation profile. The file kinds with no loader yet raise `FileKindNotImplementedError` (see [File kinds with no loader yet](#file-kinds-with-no-loader-yet)).
-- **Interim gap:** `ProjectFile` is read-only. It has no edit and no `save()`; `Project.save_as()` still rewrites the project file bytes itself.
+- **Defined, explicit failure (level 0):** `ProjectFile.save()` and `ProjectFile.save_as(path)` exist and raise `OperationNotImplementedError` before they touch the disk (owner, 2026-12-08). `ProjectFile` has no edit operations yet; `Project.save_as()` rewrites the project file bytes itself.
 - **1.0 work in progress:** PCB document reads, DRC reports, and Gerber/drill export ([#34](https://github.com/plocher/kicad-primitives/issues/34)). Until then there is no PCB model on `Project`.
 - **Deferred:** the `KiCad` root scope and library ownership ([#78](https://github.com/plocher/kicad-primitives/issues/78)); sheet instances and per-instance data ([#79](https://github.com/plocher/kicad-primitives/issues/79)); `.kicad_pro` settings editing; variants; Git `.history` interoperability ([#58–60](https://github.com/plocher/kicad-primitives/issues/58)); PCB editing.
 
@@ -62,6 +62,7 @@ new_file = ProjectFile.empty("/path/to/new/new.kicad_pro")   # no file needed
 `top_level_sheets` lists the `filename` of each `schematic.top_level_sheets` row, relative to the project directory, in file order. It is empty when the list is absent or `[]`. The `<name>.kicad_sch` fallback is a project rule, so `Project` applies it and `ProjectFile` does not.
 `text_variables` follows the rules in [Text variables](#text-variables). `data` returns a deep copy; a change to the copy changes nothing in the model.
 `ProjectFile.empty(path)` makes a model with no sheets, no variables, and empty data. It reads and writes nothing.
+`save()` and `save_as(path)` complete the model's shape but have no implementation yet: each raises `OperationNotImplementedError` (a `NotImplementedError`) before it reads or writes anything. To copy a whole project, use `Project.save_as()`.
 A missing file raises `FileNotFoundError`. A file that is not UTF-8 JSON with an object at the root, or a `top_level_sheets` row with no non-empty `filename`, raises `InvalidProjectError`.
 
 ## The schematic
@@ -250,7 +251,7 @@ except FileKindNotImplementedError as exc:
     print(exc)
 ```
 
-`load(path)` and `empty(path)` on each placeholder raise `FileKindNotImplementedError` (a `NotImplementedError`) before they touch the disk.
+`load(path)` and `empty(path)` on each placeholder raise `FileKindNotImplementedError` before they touch the disk. It is a subclass of `OperationNotImplementedError`, which is a `NotImplementedError`.
 When a real model lands, its class moves to the module of its area.
 
 ## Limits
@@ -266,7 +267,8 @@ When a real model lands, its class moves to the module of its area.
 
 - `InvalidProjectError`: not a KiCad project, an ambiguous project, a missing root sheet file, invalid `top_level_sheets`, or unreadable project JSON. `ProjectFile.load` raises it for invalid JSON and invalid `top_level_sheets`.
 - `FileNotFoundError`: `ProjectFile.load` of a missing file.
-- `FileKindNotImplementedError` (a `NotImplementedError`): `load` or `empty` on a placeholder.
+- `OperationNotImplementedError` (a `NotImplementedError`): `ProjectFile.save()` and `ProjectFile.save_as()`.
+- `FileKindNotImplementedError` (an `OperationNotImplementedError`): `load` or `empty` on a placeholder.
 - `ProjectUnsavedError` (a `ProjectLifecycleError`): `close()` with `on_close="raise"` and unsaved changes.
 - `ProjectLifecycleError`: a closed or discarded project.
 - `ProjectBackupError` (an `OSError`): unsafe backup destination, member, or archive.
