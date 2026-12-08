@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from kicad_primitives.footprints import Footprint
+from kicad_primitives.footprints import Footprint, FootprintLibrary
 from kicad_primitives.kicad import (
     KiCad,
     LoadedFootprintLibrary,
@@ -28,7 +28,6 @@ from kicad_primitives.settings import (
 from kicad_primitives.symbols import SymbolLibrary
 from kicad_primitives.tables import (
     LibraryTable,
-    LibraryTablesError,
     MissingLibraryError,
 )
 from tests.kicad_stub import fake_kicad_cli, no_kicad_installed
@@ -181,12 +180,13 @@ class RootCase(unittest.TestCase):
             Settings.load(self.config / "kicad_common.json"),
             LibraryTable.load(self.config / "sym-lib-table"),
             LibraryTable.load(self.config / "fp-lib-table"),
+            environment={},
             base_directory=self.root,
         )
 
 
 class KiCadRootTests(RootCase):
-    def test_begin_reads_nothing_and_uses_only_the_given_values(self) -> None:
+    def test_begin_loads_no_files_and_uses_given_values(self) -> None:
         settings = Settings.empty(self.root / "absent" / "kicad_common.json")
         symbols = LibraryTable.empty(self.root / "absent" / "sym-lib-table", "symbol")
         footprints = LibraryTable.empty(
@@ -197,7 +197,11 @@ class KiCadRootTests(RootCase):
             patch("pathlib.Path.read_bytes", side_effect=AssertionError("read")),
         ):
             root = KiCad.begin(
-                settings, symbols, footprints, environment={"KICAD_GIVEN": "/yes"}
+                settings,
+                symbols,
+                footprints,
+                environment={"KICAD_GIVEN": "/yes"},
+                base_directory=self.root,
             )
         self.assertIs(root.settings, settings)
         self.assertIs(root.symbol_table, symbols)
@@ -205,9 +209,29 @@ class KiCadRootTests(RootCase):
         self.assertEqual(root.path_variables["KICAD_GIVEN"], "/yes")
         self.assertNotIn("KICAD_FROM_PROCESS", root.path_variables)
         self.assertEqual(root.config_dir, self.root / "absent")
-        self.assertIsNone(root.base_directory)
+        self.assertEqual(root.base_directory, self.root)
         self.assertEqual((symbols.scope, footprints.scope), ("global", "global"))
         self.assertFalse((self.root / "absent").exists())
+
+    def test_begin_defaults_read_the_process_once(self) -> None:
+        def parts() -> tuple[Settings, LibraryTable, LibraryTable]:
+            return (
+                Settings.empty(self.config / "kicad_common.json"),
+                LibraryTable.empty(self.root / "s", "symbol"),
+                LibraryTable.empty(self.root / "f", "footprint"),
+            )
+
+        with patch.dict(os.environ, {"KICAD_FROM_PROCESS": "/yes"}), chdir(self.libs):
+            defaulted = KiCad.begin(*parts())
+            empty = KiCad.begin(*parts(), environment={})
+        self.assertEqual(defaulted.path_variables["KICAD_FROM_PROCESS"], "/yes")
+        self.assertNotIn("KICAD_FROM_PROCESS", empty.path_variables)
+        self.assertEqual(defaulted.base_directory, self.libs)  # kept after chdir
+        defaulted.symbol_table.add_entry("Rel", "Parts.kicad_sym")
+        self.assertEqual(
+            defaulted.symbol_libraries.entry("Rel").resolved_path,
+            self.libs / "Parts.kicad_sym",
+        )
 
     def test_begin_refuses_wrong_or_already_joined_parts(self) -> None:
         settings = Settings.empty(self.config / "kicad_common.json")
@@ -255,17 +279,6 @@ class KiCadRootTests(RootCase):
         )
         self.assertIs(root.symbol_table.entry("Bundle").included_table, tables[1])
         self.assertEqual(tables[1].scope, "global")
-
-    def test_a_relative_uri_without_a_base_directory_raises(self) -> None:
-        table = LibraryTable.empty(self.root / "sym-lib-table", "symbol")
-        table.add_entry("Rel", "relative.kicad_sym")
-        root = KiCad.begin(
-            Settings.empty(self.config / "kicad_common.json"),
-            table,
-            LibraryTable.empty(self.root / "fp-lib-table", "footprint"),
-        )
-        with self.assertRaises(LibraryTablesError):
-            root.symbol_libraries.entry("Rel")
 
 
 class SymbolLibrariesTests(RootCase):
@@ -335,24 +348,77 @@ class FootprintLibrariesTests(RootCase):
         self.assertEqual(library.footprints, ())  # it left this library
         self.assertIsNot(library.footprint("R_0603"), footprint)
 
-    def test_rename_rebinds_the_live_footprint_and_keeps_its_edits(self) -> None:
-        library = self.begin().footprint_libraries["Fixture"]
+    def test_load_by_path_needs_no_root_and_the_collection_has_the_type(
+        self,
+    ) -> None:
+        library = LoadedFootprintLibrary.load(self.libs / "Fixture.pretty")
+        self.assertIsInstance(library, LoadedFootprintLibrary)
+        self.assertIsNot(LoadedFootprintLibrary.load(library.path), library)
+        self.assertIsInstance(
+            self.begin().footprint_libraries.load(library.path), LoadedFootprintLibrary
+        )
+        with self.assertRaises(NotADirectoryError):
+            LoadedFootprintLibrary.load(self.root / "missing.pretty")
+
+    def test_rename_of_a_live_footprint_is_pending_until_save(self) -> None:
+        library = LoadedFootprintLibrary.load(self.libs / "Fixture.pretty")
+        old_file = library.path / "R_0603.kicad_mod"
+        original = old_file.read_bytes()
         live = library.footprint("R_0603")
         live.set_attribute("Note", "pending")
         library.rename("R_0603", "R_0603_New")
-        self.assertFalse((library.path / "R_0603.kicad_mod").exists())
+        # Nothing on disk changed; the live model carries the rename.
+        self.assertEqual(old_file.read_bytes(), original)
+        self.assertFalse((library.path / "R_0603_New.kicad_mod").exists())
+        self.assertIs(library.footprint("R_0603_New"), live)
+        self.assertEqual(
+            (live.name, live.declared_name, live.attribute("Value").value),
+            ("R_0603_New", "R_0603_New", "R_0603_New"),
+        )
+        self.assertTrue(live.is_modified and library.is_modified)
+        with self.assertRaises(KeyError):
+            library.footprint("R_0603")  # renamed; pending
+        library.save("R_0603_New")  # KiCad: write the new file, then delete old
+        self.assertFalse(old_file.exists())
         written = (library.path / "R_0603_New.kicad_mod").read_bytes()
         self.assertIn(b'(footprint "R_0603_New"', written)
-        self.assertNotIn(b"pending", written)  # the disk file was renamed
-        self.assertIs(library.footprint("R_0603_New"), live)
-        self.assertEqual(live.declared_name, "R_0603_New")
-        self.assertEqual(live.attribute("Note").value, "pending")
-        self.assertTrue(live.is_modified)
-        self.assertIn("R_0603_New", [s.name for s in library.contents.summaries])
+        self.assertIn(b'"Note" "pending"', written)
+        self.assertFalse(live.is_modified)
+        names = [s.name for s in library.contents.summaries]
+        self.assertIn("R_0603_New", names)
+        self.assertNotIn("R_0603", names)
+
+    def test_rename_of_a_footprint_not_live_is_the_level0_rename(self) -> None:
+        library = LoadedFootprintLibrary.load(self.libs / "Fixture.pretty")
+        with patch.object(
+            FootprintLibrary, "rename", wraps=library.contents.rename
+        ) as level0:
+            library.rename("Legacy", "Legacy_New")
+        level0.assert_called_once_with("Legacy", "Legacy_New")
+        self.assertFalse((library.path / "Legacy.kicad_mod").exists())
+        self.assertTrue((library.path / "Legacy_New.kicad_mod").exists())
+
+    def test_case_only_rename_of_a_live_footprint_saves(self) -> None:
+        library = LoadedFootprintLibrary.load(self.libs / "Fixture.pretty")
+        library.footprint("R_0603")
+        library.rename("R_0603", "r_0603")
+        library.save("r_0603")
+        self.assertEqual(
+            [p.name for p in library.path.iterdir() if p.stem.lower() == "r_0603"],
+            ["r_0603.kicad_mod"],
+        )
+
+    def test_live_rename_refuses_an_existing_name(self) -> None:
+        library = LoadedFootprintLibrary.load(self.libs / "Fixture.pretty")
+        live = library.footprint("Legacy")
         with self.assertRaises(FileExistsError):
             library.rename("Legacy", "Ganged_A1_B12")
+        self.assertIs(library.footprint("Legacy"), live)
+        self.assertFalse(live.is_modified)
         with self.assertRaises(KeyError):
             library.rename("Missing", "X")
+        with self.assertRaises(KeyError):
+            library.save("Missing")
 
     def test_delete_drops_the_live_footprint_without_a_stale_error(self) -> None:
         library = self.begin().footprint_libraries["Fixture"]

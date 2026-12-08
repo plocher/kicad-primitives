@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from lossless_sexpr import AtomNode, ListNode, ParseError, parse, quote
 
-from . import tables
+from . import kicad, tables
 from ._erc_types import ErcContextError
 from .kicad import config_dir
 from .settings import InvalidSettingsError, Settings
@@ -42,10 +42,10 @@ def _variables(project: Project, home: Path) -> dict[str, str]:
     variables.update(project.text_variables)
     variables["KIPRJMOD"] = str(project.directory)
     variables.setdefault("KICAD_CONFIG_HOME", str(home))
-    major = tables._config_major_version(home)
-    tables._apply_kicad_directory_aliases(variables, major_version=major)
+    major = kicad._config_major_version(home)
+    kicad._apply_kicad_directory_aliases(variables, major_version=major)
     variables.update({k: v for k, v in os.environ.items() if k.startswith("KICAD")})
-    tables._apply_kicad_directory_aliases(variables, major_version=major)
+    kicad._apply_kicad_directory_aliases(variables, major_version=major)
     return variables
 
 
