@@ -38,7 +38,7 @@ def _variables(project: Project, home: Path) -> dict[str, str]:
         ):
             raise ErcContextError("Invalid KiCad path-variable map")
         variables.update(raw)
-    # Do not let LibraryTables' directory discovery choose a different .pro.
+    # Use this project's variables, never a discovered sibling .kicad_pro.
     variables.update(project.text_variables)
     variables["KIPRJMOD"] = str(project.directory)
     variables.setdefault("KICAD_CONFIG_HOME", str(home))

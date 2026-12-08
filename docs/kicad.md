@@ -1,0 +1,138 @@
+# The KiCad root and library collections
+
+## Scope
+
+`kicad_primitives.kicad` is level 1 ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D4): what KiCad requires. It creates and manages the in-memory model that a client works in.
+
+- `KiCad` is the root model: the settings (`kicad_common.json`), the global symbol and footprint tables, and the path variables.
+- `KiCad.begin(...)` joins parts that are already loaded. It reads nothing. `KiCad.load()` is the convenience built on it.
+- `root.symbol_libraries` and `root.footprint_libraries` reach libraries through the model: by nickname on first use, or by path.
+- `LoadedFootprintLibrary` is a footprint library inside the model: the directory's table of contents plus one live footprint per file.
+- `kicad_version()` and `config_dir()` find the version and the configuration directory ([settings.md](settings.md#the-configuration-directory-level-1)).
+
+Projects join the root in [#93](https://github.com/plocher/kicad-primitives/issues/93) (`root.add(project)`). Until then, the root has only global tables. Level-0 files: [tables.md](tables.md), [symbol-libraries.md](symbol-libraries.md), [footprint-libraries.md](footprint-libraries.md), [settings.md](settings.md).
+The package remains pre-alpha (`0.0.0` informational).
+
+## Surface (ADR 0006 A)
+
+- **Supported:** `KiCad.begin(settings, symbol_table, footprint_table, *, environment=None, base_directory=None)`; `KiCad.load(config_home=None, version=None, *, kicad_cli=None)`; `settings`, `config_dir`, `path_variables`, `base_directory`, `symbol_table`, `footprint_table`, `symbol_tables`, `footprint_tables`, `symbol_libraries`, `footprint_libraries`.
+- **Supported, collections:** `nicknames`, `entries`, `entry(nickname)`, `nickname in coll`, `coll[nickname]`, `coll.load(path)`, `coll.nickname_of(library)`, `coll.loaded`; `footprint_libraries.is_modified`.
+- **Supported, `LoadedFootprintLibrary`:** `contents`, `path`, `name`, `footprint(name)`, `footprints`, `is_modified`, `rename(old, new)`, `delete(name)`.
+- **Supported, tables:** `table.add(library, nickname=None)` on a table that joined a root ([tables.md](tables.md#register-a-library)).
+- **Later work:** project tables over global tables, `root.add(project)`, and `root.load_project(ref)` (#93).
+
+## Begin and load
+
+```python
+from kicad_primitives.kicad import KiCad
+from kicad_primitives.settings import Settings
+from kicad_primitives.tables import LibraryTable
+
+# Level 0, then the level-1 join. begin() reads nothing.
+config = Path("/path/to/kicad/10.0")
+root = KiCad.begin(
+    Settings.load(config / "kicad_common.json"),
+    LibraryTable.load(config / "sym-lib-table"),
+    LibraryTable.load(config / "fp-lib-table"),
+    environment=dict(os.environ),   # optional; KICAD* keys override, as in KiCad
+    base_directory=Path.cwd(),      # optional; the base for relative URIs
+)
+
+# The convenience gives the same result:
+root = KiCad.load()                  # may run kicad-cli --version
+root = KiCad.load("/path/to/kicad/10.0")
+```
+
+`KiCad.begin` uses only the values that it gets:
+
+- The settings give the `kicad_common.json` path variables. The settings file's directory is the config directory, for `KICAD_CONFIG_HOME` and the `KICADn_*` directory aliases.
+- The two tables join as the global tables. A table that already joined a root is refused (`ValueError`), and so is a table of the wrong kind.
+- `environment` is a process-environment map. `None` means none.
+- `base_directory` is the base for relative URIs. KiCad uses the working directory. With `None`, a relative URI raises `LibraryTablesError` when it is resolved.
+- Nested table files load on first use, not in `begin`.
+
+`KiCad.load(config_home=None, version=None, *, kicad_cli=None)` does the level-0 steps:
+
+1. The config directory is `config_home`, or `config_dir(version, kicad_cli=kicad_cli)`. That call can run `kicad-cli --version` (the full version order of [settings.md](settings.md#the-configuration-directory-level-1)).
+2. It loads `kicad_common.json`, `sym-lib-table`, and `fp-lib-table`. A missing file gives an empty model, so an empty directory works. An invalid `kicad_common.json` raises `InvalidSettingsError`.
+3. It reads the process environment and the working directory, and calls `begin`.
+
+Path variables, later wins: the `kicad_common.json` variables; the synthetic `KICAD_CONFIG_HOME`; the `KICADn_*` directory aliases from `KICADn_MODEL_DIR`; the environment keys that start with `KICAD`, plus `KIPRJMOD`; the aliases again.
+
+## Libraries through the model
+
+```python
+symbols = root.symbol_libraries
+print(symbols.nicknames)               # loads no library
+entry = symbols.entry("Device")        # the winning registration: path, scope, table
+device = symbols["Device"]             # loads here, on first use
+assert symbols["Device"] is device     # the same object after
+part = device.symbol("R")              # parts by name, as before
+
+extra = symbols.load("/path/to/Extra.kicad_sym")   # by path
+assert symbols.nickname_of(extra) is None          # not in a table
+root.symbol_table.add(extra)                        # pending; the nickname is "Extra"
+assert symbols.nickname_of(extra) == "Extra"
+root.symbol_table.save()                            # writes the table file
+```
+
+- `nicknames` are the leaf nicknames after nested `Table` expansion, sorted. Listing loads no library file.
+- `entries` lists every leaf registration in expansion order. A nickname can appear more than once; `entry(nickname)` picks the winner as KiCad does: the last expanded leaf wins. Each `LibraryEntry` has `nickname`, `uri`, `resolved_path`, `scope`, `table_path`, `entry_type`, `options`, and `descr`.
+- `coll[nickname]` loads the library on first use and returns the same object after. A missing nickname raises `MissingLibraryError` (a `KeyError`).
+- `coll.load(path)` returns the library at that path. A library already in the collection at that path, by nickname or by path, is returned again. Otherwise it joins, marked as not in a table. No table changes.
+- `nickname_of(library)` gives the nickname whose winning registration is that library, or `None`. Pending table edits count.
+- Inside one root, a part reached twice is the same object. Two roots are two models.
+
+### Symbol libraries
+
+A symbol library is one file, so its symbols are already parts of one level-0 model. `symbols["Device"]` returns the `SymbolLibrary` itself: `symbol(name)` returns the same object for a name, `is_modified` covers the library, and symbol rename and delete are in-memory edits of that file. The collection adds nothing to the library model.
+
+### Footprint libraries
+
+A footprint library is a directory of files, so membership is level 1. `footprints["Resistor_SMD"]` returns a `LoadedFootprintLibrary`:
+
+```python
+footprints = root.footprint_libraries
+library = footprints["Resistor_SMD"]
+print([row.name for row in library.contents.summaries])   # the level-0 table of contents
+footprint = library.footprint("R_0603_1608Metric")        # read on first use
+assert library.footprint("R_0603_1608Metric") is footprint
+footprint.set_attribute("Value", "R_0603")
+assert library.is_modified and footprints.is_modified
+for live in library.footprints:
+    live.save()
+
+library.rename("R_0603_1608Metric", "R_0603_Mine")   # updates the live footprint
+library.delete("R_0603_Mine")                         # drops it from the live set
+```
+
+- `contents` is the level-0 `FootprintLibrary`: `summaries`, `summary(name)`, `failures`, `refresh()`.
+- `footprint(name)` keeps one live `Footprint` per file while the client works. A missing file raises `KeyError`. A footprint that a client saves as another file leaves the live set.
+- `footprints` lists the live footprints; `is_modified` tells whether any has an edit mark.
+- `rename(old, new)` follows KiCad: it writes the new file from the old file on disk, with the internal name and a matching Value rewritten, then deletes the old file. A live footprint is rebound to the new path with the same rewrite in its pending content; its edit mark does not change. The rename does not compare the disk file with the file that the live footprint read; call `footprint.changed_on_disk()` first when that matters.
+- `delete(name)` deletes the file and drops the live footprint. The dropped object stays a valid level-0 model; its `save()` would write the file again.
+- Create and copy are level-0 sequences ([footprint-libraries.md](footprint-libraries.md#create-copy-rename)).
+
+## Limits
+
+- No project tables yet (#93). The root resolves the global tables only.
+- No lock, and no `open` or `close` (#88).
+- Remote and plugin library types are stored, but resolution treats the URI as a filesystem path.
+- The root does not save. Each table and each library saves itself.
+
+## Errors
+
+- `MissingLibraryError` (a `KeyError` and a `LibraryTablesError`): no leaf has the nickname.
+- `LibraryTablesError`: a relative URI with no base directory; `table.add` on a table that did not join a root.
+- `InvalidSettingsError`, `InvalidLibraryTableError`: `KiCad.load` found an invalid file.
+- `KicadVersionError`: `KiCad.load` asked `kicad-cli` for its version and got none.
+- `ValueError`, `TypeError`: wrong parts for `begin`; a library that is not in a collection for `nickname_of`.
+- `KeyError`, `FileExistsError`: `LoadedFootprintLibrary.footprint`, `rename`, and `delete` on a missing or existing file.
+
+## Tests
+
+Gates for the root, the collections, and the loaded footprint library are in `tests/functional/test_kicad_root.py`. Resolution gates through the root are in `tests/functional/test_library_tables.py` and `tests/functional/test_table_artifacts.py`. `tests/unit/test_table_set.py` proves the internal project-over-global layering that #93 wires to `root.add(project)`.
+
+```bash
+uv run python -m unittest discover -s tests -q
+```

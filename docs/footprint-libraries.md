@@ -9,7 +9,7 @@ This page is level 0 (ADR 0010 D3): one file and one model, one job per call.
 - `kicad_primitives.footprints.Footprint` is one file: load, read, modify, and a bare `save()`. `validate()` and `changed_on_disk()` are separate calls.
 - `kicad_primitives.footprints.FootprintLibrary` is the directory: its table of contents (names, summaries, files that failed to read), an explicit re-read, and delete of one file.
 
-Library membership is not a level-0 fact. "Footprint `bar` is in library `baz`" means only that `bar.kicad_mod` is in `baz.pretty`; nobody has to have `baz` loaded (owner, #100). Live footprints per library, a library-wide edit mark, and handle updates on rename and delete are level-1 work ([#92](https://github.com/plocher/kicad-primitives/issues/92)).
+Library membership is not a level-0 fact. "Footprint `bar` is in library `baz`" means only that `bar.kicad_mod` is in `baz.pretty`; nobody has to have `baz` loaded (owner, #100). Live footprints per library, a library-wide edit mark, and handle updates on rename and delete are level 1: `LoadedFootprintLibrary` ([kicad.md](kicad.md#footprint-libraries)).
 Nothing here runs KiCad, verifies connectivity, archives, or checks peer locks.
 The package remains pre-alpha (`0.0.0` informational).
 
@@ -26,15 +26,12 @@ The package remains pre-alpha (`0.0.0` informational).
 
 ```python
 from kicad_primitives.footprints import Footprint, FootprintLibrary
-from kicad_primitives.tables import LibraryTables
 
 footprint = Footprint.load("/path/to/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod")
 library = FootprintLibrary.load("/path/to/Resistor_SMD.pretty")
-# By nickname, until library collections land (#92): resolve, then load.
-tables = LibraryTables.open(config_home="/path/to/kicad/10.0")
-entry = tables.resolve("Resistor_SMD", library_type="footprint")
-other_model = FootprintLibrary.load(entry.resolved_path)
-assert other_model is not library   # two loads are two models
+assert FootprintLibrary.load(library.path) is not library   # two loads are two models
+# By nickname, with live footprints, through the level-1 root (docs/kicad.md):
+# KiCad.load().footprint_libraries["Resistor_SMD"].footprint("R_0603_1608Metric")
 ```
 
 `Footprint.load(path)` reads one `.kicad_mod` file. Every call reads the file again and returns a new, independent model ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D1): an edit in one model does not show in another model of the same file. A model that a client drops loses its unsaved edits. A path that does not end with `.kicad_mod` raises `ValueError`; a missing file raises `FileNotFoundError`; an unreadable file raises its parse error.
@@ -137,7 +134,7 @@ library.delete("New_Part")
 
 ### Create, copy, rename
 
-These are sequences of the calls above, not primitives (owner, #100). A client writes them, or a level-1 convenience does ([#92](https://github.com/plocher/kicad-primitives/issues/92)).
+These are sequences of the calls above, not primitives (owner, #100). At level 1, `LoadedFootprintLibrary.rename` and `delete` also update live footprints ([kicad.md](kicad.md#footprint-libraries)); create and copy have no level-1 form.
 
 ```python
 pretty = library.path

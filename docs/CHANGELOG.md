@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add the level-1 `KiCad` root, library collections, and `table.add`; remove `LibraryTables` (#92). Breaking, pre-1.0:
+  - Add `KiCad.begin(settings, symbol_table, footprint_table, *, environment=None, base_directory=None)` to `kicad_primitives.kicad`: joins loaded parts and reads nothing. `KiCad.load(config_home=None, version=None, *, kicad_cli=None)` finds the config directory (may run `kicad-cli --version`), loads the three files (empty models when absent; an invalid `kicad_common.json` raises), and calls `begin` with the process environment and working directory.
+  - Add `root.symbol_libraries` (`SymbolLibraries`) and `root.footprint_libraries` (`FootprintLibraries`): `nicknames`, `entries`, `entry(nickname)`, `coll[nickname]` (loads on first use, same object after), `coll.load(path)` (joins marked not in a table), `nickname_of(library)`, `loaded`. `root.symbol_tables` / `footprint_tables` list joined tables in include order.
+  - Add `LoadedFootprintLibrary`: `contents` (the level-0 `FootprintLibrary`), `footprint(name)` (one live footprint per file), `footprints`, `is_modified`, `rename(old, new)` (KiCad-like; updates the live footprint), and `delete(name)`.
+  - Add `LibraryTable.add(library, nickname=None)` on a joined table: nickname defaults to the file stem; the URI uses `${KIPRJMOD}` (project table), a path variable, or an absolute path.
+  - Add pure `uri_to_path` and `path_to_uri`, and module function `find_libraries`, to `kicad_primitives.tables`. `TableEntry.resolved_path` and `included_table` work on tables that joined a root; on a lone table they raise `LibraryTablesError`.
+  - Remove `LibraryTables` (`open`, `libraries`, `resolve`, `table`, `table_path`, `portable_uri`, `find_libraries`, `is_modified`, `config_home`). The tables module no longer reads `kicad_common.json` or `.kicad_pro`.
+  - Interim gap: project tables join the root in #93; until then, resolve a project table with `LibraryTable.load` and `uri_to_path`.
+  (`docs/kicad.md`, `docs/tables.md`, `docs/symbol-libraries.md`, `docs/footprint-libraries.md`, `docs/settings.md`, `docs/schematics.md`)
+
 - Split the footprint models by level (#100). Breaking, pre-1.0:
   - Add `Footprint.load(path)`: one `.kicad_mod` file as a level-0 model, a new independent model on every call.
   - `FootprintLibrary` is now the directory's table of contents only: `load(path)`, `path`, `name`, `summaries`, `summary(name)`, `failures`, `refresh()`, and `delete(name)`.

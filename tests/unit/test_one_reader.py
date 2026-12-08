@@ -1,5 +1,5 @@
-"""Each fact has one source: config, settings, and project-file reads go
-through ``kicad.config_dir``, ``Settings``, and ``ProjectFile`` (ADR 0010 D3).
+"""Each fact has one source: settings and project-file reads go through
+``Settings`` and ``ProjectFile`` (ADR 0010 D3).
 """
 
 import json
@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from kicad_primitives import _erc_context, tables
+from kicad_primitives import _erc_context, kicad, tables
 from kicad_primitives.projects import Project, ProjectFile
 from kicad_primitives.settings import Settings
 
@@ -33,24 +33,21 @@ class OneReaderTests(unittest.TestCase):
             "(kicad_sch (version 20260306))", encoding="utf-8"
         )
 
-    def test_library_tables_read_through_settings_and_project_file(self) -> None:
-        with (
-            patch.object(Settings, "load", wraps=Settings.load) as settings,
-            patch.object(ProjectFile, "load", wraps=ProjectFile.load) as project,
-        ):
-            context = tables.LibraryTables.open(
-                config_home=self.home, project_directory=self.project
-            )
+    def test_kicad_load_reads_settings_through_settings(self) -> None:
+        with patch.object(Settings, "load", wraps=Settings.load) as settings:
+            root = kicad.KiCad.load(self.home)
         settings.assert_called_once_with(self.home / "kicad_common.json")
-        project.assert_called_once_with(self.project / "demo.kicad_pro")
-        self.assertEqual(context.path_variables["KICAD_USER_LIB"], "/libs")
-        self.assertEqual(context.path_variables["REV"], "B")
+        self.assertEqual(root.path_variables["KICAD_USER_LIB"], "/libs")
 
-    def test_library_tables_find_the_config_dir_without_asking_kicad(self) -> None:
-        with patch.object(tables, "config_dir", return_value=self.home) as find:
-            context = tables.LibraryTables.open(base_directory=self.root)
-        find.assert_called_once_with(ask_kicad=False)
-        self.assertEqual(context.config_home, self.home)
+    def test_kicad_load_finds_the_config_dir_through_config_dir(self) -> None:
+        with patch.object(kicad, "config_dir", return_value=self.home) as find:
+            root = kicad.KiCad.load(version="10.0")
+        find.assert_called_once_with("10.0", kicad_cli=None)
+        self.assertEqual(root.config_dir, self.home)
+
+    def test_tables_module_reads_no_settings_or_project_file(self) -> None:
+        for name in ("Settings", "ProjectFile", "config_dir", "LibraryTables"):
+            self.assertFalse(hasattr(tables, name), name)
 
     def test_erc_context_reads_settings_through_settings(self) -> None:
         demo = Project.open(self.project)

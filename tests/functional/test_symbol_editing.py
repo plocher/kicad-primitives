@@ -825,8 +825,8 @@ class SymbolLifecycleTests(unittest.TestCase):
             ["Keep", "ImportedRoot", "Root", "Child"],
         )
 
-    def test_copy_symbol_from_via_library_table_resolve(self) -> None:
-        from kicad_primitives.tables import LibraryTables
+    def test_copy_symbol_from_via_the_root_model(self) -> None:
+        from kicad_primitives.kicad import KiCad
 
         config_home = Path(self.temp.name) / "cfg"
         libs = Path(self.temp.name) / "libs"
@@ -852,13 +852,9 @@ class SymbolLifecycleTests(unittest.TestCase):
             ")\n",
             encoding="utf-8",
         )
-        tables = LibraryTables.open(config_home=config_home)
-        source = SymbolLibrary.load(
-            tables.resolve("Src", library_type="symbol").resolved_path
-        )
-        dest = SymbolLibrary.load(
-            tables.resolve("Dst", library_type="symbol").resolved_path
-        )
+        libraries = KiCad.load(config_home).symbol_libraries
+        source = libraries["Src"]
+        dest = libraries["Dst"]
         dest.copy_symbol_from(source, "Part", "Imported")
         self.assertEqual(
             dest.symbol("Imported").attribute("Description").value, "from-table"

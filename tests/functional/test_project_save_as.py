@@ -120,7 +120,7 @@ class ProjectSaveAsTests(unittest.TestCase):
     def test_local_context_closure_preserves_raw_rows_libraries_rules_and_worksheets(
         self,
     ) -> None:
-        from kicad_primitives.tables import LibraryTables
+        from kicad_primitives.tables import LibraryTable, uri_to_path
 
         (self.source / "frames").mkdir()
         worksheet = self.source / "frames/form.kicad_wks"
@@ -212,15 +212,18 @@ class ProjectSaveAsTests(unittest.TestCase):
                 b'"${KIPRJMOD}/assets/Local.kicad_sym"',
             ),
         )
-        tables = LibraryTables.open(
-            config_home=self.config, project_directory=self.destination
-        )
+        # The copied tables resolve inside the destination (level-0 sequence;
+        # project tables join the root in #93).
+        variables = {"KIPRJMOD": str(self.destination)}
+        bundle = LibraryTable.load(self.destination / "sym-lib-table").entry("Bundle")
+        nested = LibraryTable.load(uri_to_path(bundle.uri, variables))
         self.assertEqual(
-            tables.resolve("Local", library_type="symbol").resolved_path,
+            uri_to_path(nested.entry("Local").uri, variables),
             self.destination / "assets/Local.kicad_sym",
         )
+        foot = LibraryTable.load(self.destination / "fp-lib-table").entry("Foot")
         self.assertEqual(
-            tables.resolve("Foot", library_type="footprint").resolved_path,
+            uri_to_path(foot.uri, variables, base_directory=self.destination),
             self.destination / "packages/Foot.pretty",
         )
         data = json.loads(project.project_file.read_bytes())

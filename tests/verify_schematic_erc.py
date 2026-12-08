@@ -13,7 +13,7 @@ from unittest.mock import patch
 from kicad_primitives._kicad_cli import resolve_kicad_cli
 from kicad_primitives.projects import Project
 from kicad_primitives.schematics import ErcReport, UnsupportedSchematicOperationError
-from kicad_primitives.tables import LibraryTables
+from kicad_primitives.tables import LibraryTable, uri_to_path
 
 
 def main() -> None:
@@ -38,9 +38,7 @@ def main() -> None:
             # Native Table links and leaves both resolve against process CWD.
             second = root / "second-table"
             original_table = (root / "sym-lib-table").read_bytes()
-            physical = LibraryTables.open(
-                config_home=config, project_directory=root
-            ).table("symbol", "project")
+            physical = LibraryTable.load(root / "sym-lib-table")
             for entry in physical.entries:
                 entry.set_uri("local.kicad_sym")
             assert (root / "sym-lib-table").read_bytes() == original_table
@@ -91,10 +89,18 @@ def main() -> None:
                     raw["included_severities"]
                 )
             relative_report = project.erc(kicad_cli=args.kicad_cli)
-            resolved = LibraryTables.open(
-                config_home=config, project_directory=root
-            ).resolve("SPCoast", library_type="symbol")
-            assert resolved.resolved_path == root / "local.kicad_sym"
+            # Level-0 walk of the include chain (project tables join the root in #93).
+            first_table = LibraryTable.load(root / "sym-lib-table")
+            nested_one = LibraryTable.load(
+                uri_to_path(first_table.entry("First").uri, {}, base_directory=root)
+            )
+            nested_two = LibraryTable.load(
+                uri_to_path(nested_one.entry("Second").uri, {}, base_directory=root)
+            )
+            assert (
+                uri_to_path(nested_two.entry("SPCoast").uri, {}, base_directory=root)
+                == root / "local.kicad_sym"
+            )
             assert not any(
                 finding.type == "lib_symbol_issues"
                 for sheet in relative_report.sheets
@@ -120,18 +126,12 @@ def main() -> None:
                 f' (lib (name "Again") (type "Table") (uri "{dag}")))',
                 encoding="utf-8",
             )
-            tables = LibraryTables.open(config_home=config, project_directory=root)
+            dag_table = LibraryTable.load(dag)
+            assert [e.nickname for e in dag_table.entries] == ["SPCoast", "power"]
             assert (
-                tables.resolve("SPCoast", library_type="symbol").resolved_path
+                uri_to_path(dag_table.entries[0].uri, {}, base_directory=root)
                 == root / "local.kicad_sym"
             )
-            assert [e.nickname for e in tables.libraries("symbol")] == [
-                "SPCoast",
-                "power",
-                "SPCoast",
-                "SPCoast",
-                "power",
-            ]
             schematic.symbol("R3").set_attribute("Value", "22K")
             original = {
                 p: (p.read_bytes(), p.stat().st_ino)

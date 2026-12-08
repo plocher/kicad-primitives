@@ -12,14 +12,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from kicad_primitives.footprints import Footprint, FootprintLibrary
+from kicad_primitives.kicad import KiCad
 from kicad_primitives.netlist import Netlist
 from kicad_primitives.schematics import SheetFile
 from kicad_primitives.symbols import SymbolLibrary
 from kicad_primitives.tables import (
     InvalidLibraryTableError,
     LibraryTable,
-    LibraryTables,
     LibraryTablesError,
+    uri_to_path,
 )
 from tests.functional.test_schematic_editing import SOURCE as SHEET_SOURCE
 
@@ -100,11 +101,13 @@ class ModelLoadTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             SymbolLibrary.load(self.symbols, tables=None)  # type: ignore[call-arg]
 
-    def test_interim_nickname_sequence_resolves_then_loads(self) -> None:
-        tables = LibraryTables.open(config_home=self.root, base_directory=self.root)
-        entry = tables.resolve("Parts", library_type="symbol")
-        library = SymbolLibrary.load(entry.resolved_path)
+    def test_level0_nickname_sequence_resolves_then_loads(self) -> None:
+        entry = LibraryTable.load(self.table).entry("Parts")
+        library = SymbolLibrary.load(uri_to_path(entry.uri, {}))
         self.assertEqual(library.path, self.symbols)
+        # Level 1: the same lookup through the root model.
+        root = KiCad.load(self.root)
+        self.assertEqual(root.symbol_libraries["Parts"].path, self.symbols)
 
 
 class LibraryTableLoadTests(unittest.TestCase):
@@ -164,7 +167,7 @@ class LibraryTableLoadTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             table.save_as(path)
 
-    def test_resolution_needs_a_tables_context_until_collections_land(self) -> None:
+    def test_resolution_on_a_lone_table_needs_explicit_values(self) -> None:
         path = self.root / "sym-lib-table"
         path.write_text(
             "(sym_lib_table (version 7)"
