@@ -64,22 +64,50 @@ def _require_name(name: str) -> str:
 
 
 class Footprint:
-    """One ``.kicad_mod`` file, loaded through its library, with explicit persistence."""
+    """One ``.kicad_mod`` file with explicit persistence.
+
+    Reach an existing file through :meth:`FootprintLibrary.footprint`, or
+    make a new one with :meth:`empty`.
+    """
 
     def __init__(
         self,
         library: FootprintLibrary | None,
         path: Path,
         raw: bytes,
-        info: os.stat_result,
+        info: os.stat_result | None,
     ) -> None:
         self._library = library
         self._path = path
         self._source = _footprint_parse.read_source(raw)
-        self._fingerprint = Fingerprint.of(raw, info)
-        self._mode = stat.S_IMODE(info.st_mode)
+        # info None: no file was read (an empty model); save creates the file.
+        self._fingerprint: Fingerprint | None = (
+            None if info is None else Fingerprint.of(raw, info)
+        )
+        self._mode = 0o644 if info is None else stat.S_IMODE(info.st_mode)
         self._modified = False
         self._deleted = False
+
+    @classmethod
+    def empty(cls, path: str | PathLike[str]) -> Footprint:
+        """Make a new minimal footprint model for *path* without disk access.
+
+        The name is the file stem, as KiCad names a footprint. The content is
+        the minimal footprint that :meth:`FootprintLibrary.create` writes: a
+        Reference, a Value equal to the name, no pads, and no graphics.
+        :meth:`save` creates the file. Until then, :meth:`changed_on_disk` is
+        true only when a file appears at *path*.
+
+        Raises:
+            ValueError: *path* does not end with ``.kicad_mod``, or the stem
+                is not a valid footprint name.
+        """
+        location = Path(path).expanduser().absolute()
+        if location.suffix != _SUFFIX:
+            raise ValueError(f"Footprint path must end with {_SUFFIX}: {location}")
+        name = _require_name(location.stem)
+        raw = _footprint_parse.new_footprint_source(name, generator_version=__version__)
+        return cls(None, location, raw, None)
 
     def _check_live(self) -> None:
         if self._deleted:
