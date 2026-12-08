@@ -35,8 +35,7 @@ class PersistenceCase(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.real_root = self.root.resolve()
         shutil.copytree(FIXTURE, self.root / "Fixture.pretty")
-        self.library = FootprintLibrary.open(self.root / "Fixture.pretty")
-        self.addCleanup(self.library.discard)
+        self.library = FootprintLibrary.load(self.root / "Fixture.pretty")
         self.path = self.library.path
         self.file = self.path / "R_0603.kicad_mod"
         self.original = self.file.read_bytes()
@@ -178,7 +177,6 @@ class AttributeEditTests(PersistenceCase):
         self.assertFalse(legacy.is_modified)
         self.assertFalse((self.path / "LegacyCopy.kicad_mod").exists())
         legacy.save()  # an unmodified model writes its own bytes back
-        legacy.close()  # clean close of a read-only file writes nothing
         self.assertEqual((self.path / "Legacy.kicad_mod").read_bytes(), raw)
 
 
@@ -342,20 +340,15 @@ class SaveAsTests(PersistenceCase):
         self.assertEqual(self.library.footprints, (footprint,))
         sibling = self.library.footprint("R_0603")
         self.assertIsNot(sibling, footprint)
+        self.file.unlink()
         with self.assertRaises(FootprintLifecycleError):
-            footprint.save_as(self.file, overwrite=True)  # sibling is open
+            footprint.save_as(self.file)  # the sibling holds that name
         self.assertEqual(self.library.footprints, (sibling, footprint))
-        self.assertEqual(self.file.read_bytes(), self.original)
-        sibling.discard()
+        self.assertFalse(self.file.exists())
         with self.assertRaises(FileExistsError):
-            footprint.save_as(self.file)
-        footprint.set_attribute("Value", "over")
-        footprint.save_as(self.file, overwrite=True)
-        self.assertEqual(self.file.read_bytes(), footprint.to_bytes())
-        self.assertEqual(footprint.path, self.file)
-        self.assertEqual(footprint.declared_name, "R_0603")
-        self.assertEqual(self.library.footprints, (footprint,))
-        self.assertIs(self.library.footprint("R_0603"), footprint)
+            footprint.save_as(self.path / "Ganged_A1_B12.kicad_mod")
+        with self.assertRaises(TypeError):
+            footprint.save_as(self.file, overwrite=True)  # type: ignore[call-arg]
 
     def test_save_as_outside_detaches_from_the_library(self) -> None:
         footprint = self.library.footprint("R_0603")
@@ -371,7 +364,7 @@ class SaveAsTests(PersistenceCase):
         )
         self.assertEqual(footprint.declared_name, "Elsewhere")
         footprint.set_attribute("Value", "detached")
-        footprint.close()
+        footprint.save()
         self.assertIn(b'"Value" "detached"', elsewhere.read_bytes())
         self.assertEqual(self.file.read_bytes(), self.original)
 
@@ -411,142 +404,33 @@ class SaveAsTests(PersistenceCase):
         self.assertFalse((self.path / "Fails.kicad_mod").exists())
         self.assertEqual(self.file.read_bytes(), self.original)
 
-    def test_save_as_into_another_open_library_joins_it(self) -> None:
+    def test_save_as_into_another_loaded_library_detaches(self) -> None:
+        # No registry: another library model is never consulted (ADR 0010).
         other_dir = self.real_root / "Other.pretty"
         other_dir.mkdir()
-        other = FootprintLibrary.open(other_dir)
-        self.addCleanup(other.discard)
+        other = FootprintLibrary.load(other_dir)
         footprint = self.library.footprint("R_0603")
         footprint.save_as(other_dir / "Moved.kicad_mod")
-        self.assertIs(footprint.library, other)
-        self.assertIs(other.footprint("Moved"), footprint)
+        self.assertIsNone(footprint.library)
         self.assertEqual(self.library.footprints, ())
+        self.assertEqual(other.footprints, ())
+        self.assertEqual(other.summaries, ())  # its cache sees it after refresh
+        other.refresh()
         self.assertEqual([s.name for s in other.summaries], ["Moved"])
-        self.assertEqual(other.summary("Moved").declared_name, "Moved")
-        other.footprint("Moved").set_attribute("Value", "joined")
-        other.close()
-        self.assertIn(b'"Value" "joined"', (other_dir / "Moved.kicad_mod").read_bytes())
-        self.assertTrue(footprint.is_closed)
-        # An occupied destination in the other library is refused before writing.
-        other = FootprintLibrary.open(other_dir)
-        occupant = other.footprint("Moved")
-        second = self.library.footprint("Ganged_A1_B12")
-        with self.assertRaises(FootprintLifecycleError):
-            second.save_as(other_dir / "Moved.kicad_mod", overwrite=True)
-        self.assertIs(other.footprint("Moved"), occupant)
-        self.assertIs(second.library, self.library)
-        # A directory that is not an open library detaches.
-        closed_dir = self.real_root / "Closed.pretty"
-        closed_dir.mkdir()
-        second.save_as(closed_dir / "Detached.kicad_mod")
-        self.assertIsNone(second.library)
-        self.assertEqual(self.library.footprints, ())
+        self.assertIsNot(other.footprint("Moved"), footprint)
 
 
-class CloseTests(PersistenceCase):
-    def test_footprint_close_and_with_follow_the_lifecycle(self) -> None:
-        with self.library.footprint("R_0603") as footprint:
-            footprint.set_attribute("Value", "with-saved")
-        self.assertTrue(footprint.is_closed)
-        self.assertIn(b'"Value" "with-saved"', self.file.read_bytes())
-        saved = self.file.read_bytes()
-        with self.assertRaises(KeyError), self.library.footprint("R_0603") as footprint:
-            footprint.set_attribute("Value", "abandoned")
-            raise KeyError("client failure")
-        self.assertTrue(footprint.is_closed)
-        self.assertEqual(self.file.read_bytes(), saved)
+class NoCloseTests(PersistenceCase):
+    def test_models_have_no_close_and_unsaved_edits_stay_in_memory(self) -> None:
         footprint = self.library.footprint("R_0603")
-        footprint.set_attribute("Value", "discarded")
-        footprint.discard()
-        footprint.close()
-        self.assertEqual(self.file.read_bytes(), saved)
-        for action in (
-            footprint.to_bytes,
-            footprint.save,
-            lambda: footprint.set_attribute("Value", "x"),
-        ):
-            with self.assertRaises(FootprintLifecycleError):
-                action()
-
-    def test_library_close_save_saves_modified_open_footprints_only(self) -> None:
-        a = self.library.footprint("R_0603")
-        b = self.library.footprint("Ganged_A1_B12")
-        c = self.library.footprint("Legacy")  # read-only, clean
-        a.set_attribute("Value", "a")
-        b_bytes = b.to_bytes()
-        b_mtime = b.path.stat().st_mtime_ns
-        self.library.close()
-        self.assertTrue(self.library.is_closed)
-        self.assertTrue(a.is_closed and b.is_closed and c.is_closed)
-        self.assertIn(b'"Value" "a"', self.file.read_bytes())
-        self.assertEqual(b.path.read_bytes(), b_bytes)
-        self.assertEqual(b.path.stat().st_mtime_ns, b_mtime)
-
-    def test_library_close_save_failure_keeps_library_open(self) -> None:
-        a = self.library.footprint("R_0603")
-        a.set_attribute("Value", "a")
-        with (
-            patch(
-                "kicad_primitives._symbol_persist.os.replace",
-                side_effect=OSError("failed"),
-            ),
-            self.assertRaises(OSError),
-        ):
-            self.library.close()
-        self.assertFalse(self.library.is_closed)
-        self.assertFalse(a.is_closed)
-        self.assertTrue(a.is_modified)
-        self.library.close()
-        self.assertTrue(self.library.is_closed)
-        self.assertIn(b'"Value" "a"', self.file.read_bytes())
-
-    def test_library_on_close_discard_and_raise(self) -> None:
-        self.library.discard()
-        library = FootprintLibrary.open(self.path, on_close="discard")
-        edited = library.footprint("R_0603")
-        edited.set_attribute("Value", "lost")
-        library.close()
-        self.assertTrue(library.is_closed and edited.is_closed)
+        footprint.set_attribute("Value", "unsaved")
+        for owner in (footprint, self.library):
+            for name in ("close", "discard", "is_closed", "on_close", "__enter__"):
+                with self.subTest(owner=type(owner).__name__, name=name):
+                    self.assertFalse(hasattr(owner, name))
         self.assertEqual(self.file.read_bytes(), self.original)
-
-        library = FootprintLibrary.open(self.path, on_close="raise")
-        self.assertEqual(library.on_close, "raise")
-        one = library.footprint("R_0603")
-        two = library.footprint("Ganged_A1_B12")
-        one.set_attribute("Value", "one")
-        two.set_attribute("Value", "two")
-        library.footprint("Legacy")
-        with self.assertRaises(FootprintLifecycleError) as raised:
-            library.close()
-        self.assertIn("Ganged_A1_B12", str(raised.exception))
-        self.assertIn("R_0603", str(raised.exception))
-        self.assertFalse(library.is_closed)
-        one.save()
-        two.discard()
-        library.close()
-        self.assertTrue(library.is_closed)
-        self.assertIn(b'"Value" "one"', self.file.read_bytes())
-        self.assertNotIn(
-            b'"Value" "two"', (self.path / "Ganged_A1_B12.kicad_mod").read_bytes()
-        )
-
-    def test_library_with_block_applies_on_close_and_discards_on_exception(
-        self,
-    ) -> None:
-        self.library.discard()
-        with FootprintLibrary.open(self.path) as library:
-            library.footprint("R_0603").set_attribute("Value", "block")
-        self.assertTrue(library.is_closed)
-        self.assertIn(b'"Value" "block"', self.file.read_bytes())
-        saved = self.file.read_bytes()
-        with self.assertRaises(KeyError), FootprintLibrary.open(self.path) as library:
-            library.footprint("R_0603").set_attribute("Value", "abandoned")
-            raise KeyError("client failure")
-        self.assertTrue(library.is_closed)
-        self.assertEqual(self.file.read_bytes(), saved)
-        self.assertEqual(
-            {p.name for p in self.path.iterdir()}, {p.name for p in FIXTURE.iterdir()}
-        )
+        fresh = FootprintLibrary.load(self.path)
+        self.assertEqual(fresh.footprint("R_0603").to_bytes(), self.original)
 
     def test_no_temporary_files_survive_any_path(self) -> None:
         footprint = self.library.footprint("R_0603")

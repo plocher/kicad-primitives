@@ -126,7 +126,6 @@ class TableArtifactTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o444)
                 self.assertIn(b'"/forked.kicad_sym"', destination.read_bytes())
                 self.assertFalse(table.is_modified)
-                table.close()
 
     def test_compact_and_crlf_rows_keep_opaque_content_through_successive_edits(
         self,
@@ -166,9 +165,6 @@ class TableArtifactTests(unittest.TestCase):
             self.root / "pending.kicad_sym",
         )
         self.assertIn(b'"old.kicad_sym"', nested.read_bytes())
-        child.discard()
-        with self.assertRaises(RuntimeError):
-            child.entry("Leaf")
 
     def test_missing_table_edits_do_not_create_a_file_until_save(self) -> None:
         table = self.tables.table("footprint", "global")
@@ -180,65 +176,14 @@ class TableArtifactTests(unittest.TestCase):
         )
         table.save()
         self.assertTrue(table.path.is_file())
-        table.close()
 
-    def test_clean_close_writes_nothing_and_never_creates_a_missing_table(
-        self,
-    ) -> None:
-        inode = self.path.stat().st_ino
-        table = self.tables.table("symbol", "global")
-        table.entry("Old").set_uri(table.entry("Old").uri)
-        table.close()
-        table.close()
-        self.assertEqual(self.path.read_bytes(), self.original)
-        self.assertEqual(self.path.stat().st_ino, inode)
-        with self.assertRaises(RuntimeError):
-            table.to_bytes()
+    def test_reading_a_missing_table_never_creates_it(self) -> None:
         missing = self.tables.table("footprint", "global")
-        missing.close()
+        self.assertEqual(missing.entries, ())
         self.assertFalse(missing.path.exists())
-
-    def test_with_block_saves_on_normal_exit_and_discards_on_exception(
-        self,
-    ) -> None:
-        with self.tables.table("symbol", "global") as table:
-            table.entry("Old").set_uri("/saved.kicad_sym")
-        self.assertTrue(table.is_closed)
-        saved = self.path.read_bytes()
-        self.assertIn(b'"/saved.kicad_sym"', saved)
-        tables = LibraryTables.open(config_home=self.home)
-        with (
-            self.assertRaises(KeyError),
-            tables.table("symbol", "global") as table,
-        ):
-            table.entry("Old").set_uri("/abandoned.kicad_sym")
-            raise KeyError("client failure")
-        self.assertTrue(table.is_closed)
-        self.assertEqual(self.path.read_bytes(), saved)
-
-    def test_discard_is_terminal_and_never_writes(self) -> None:
-        table = self.tables.table("symbol", "global")
-        entry = table.entry("Old")
-        entry.set_uri("/pending.kicad_sym")
-        table.discard()
-        table.close()
-        self.assertEqual(self.path.read_bytes(), self.original)
-        with self.assertRaises(RuntimeError):
-            entry.set_uri("/late.kicad_sym")
-        with self.assertRaises(RuntimeError):
-            table.add_entry("Late", "/late.kicad_sym")
-
-    def test_close_saves_pending_edits_over_an_external_change(
-        self,
-    ) -> None:
-        table = self.tables.table("symbol", "global")
-        table.entry("Old").set_uri("/changed.kicad_sym")
-        foreign = self.original.replace(b'"Old"', b'"Foreign"')
-        self.path.write_bytes(foreign)
-        table.close()
-        self.assertTrue(table.is_closed)
-        self.assertIn(b'"/changed.kicad_sym"', self.path.read_bytes())
-        self.assertNotIn(b'"Foreign"', self.path.read_bytes())
+        for name in ("close", "discard", "is_closed", "__enter__", "__exit__"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(missing, name))
 
     def test_single_file_save_as_rebinds_only_after_success_and_preserves_original(
         self,
@@ -263,7 +208,6 @@ class TableArtifactTests(unittest.TestCase):
         self.assertIn(b'"/later.kicad_sym"', destination.read_bytes())
         self.assertEqual(self.path.read_bytes(), self.original)
         self.assertFalse(destination.with_suffix(".bak").exists())
-        table.close()
 
     def test_existing_symlink_and_unsafe_parent_save_as_fail_without_rebind(
         self,
@@ -334,7 +278,6 @@ class TableArtifactTests(unittest.TestCase):
         self.assertEqual(destination.read_bytes(), b"racing writer")
         self.assertEqual(table.path, self.path)
         self.assertEqual(table.to_bytes(), expected)
-        table.discard()
         self.assertEqual(self.path.read_bytes(), self.original)
         self.assertFalse(any(p.suffix == ".tmp" for p in self.root.iterdir()))
 

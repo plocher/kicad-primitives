@@ -220,8 +220,7 @@ def update_definition(
     """Replace the embedded *lib_id* definition with *name* from *library*."""
     schematic._check_open()
     if not isinstance(library, SymbolLibrary):
-        raise TypeError("library must be an opened SymbolLibrary")
-    library._check_open()
+        raise TypeError("library must be a loaded SymbolLibrary")
     if not isinstance(name, str) or not name:
         raise ValueError("name must be a nonempty string")
     if schematic.version != 20260306 or library.version != 20251024:

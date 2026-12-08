@@ -37,10 +37,6 @@ class InheritanceError(SymbolLibraryError, ValueError):
     """An effective definition cannot be established safely."""
 
 
-class LibraryLifecycleError(SymbolLibraryError, RuntimeError):
-    """A library or one of its handles is closed, discarded, or stale."""
-
-
 @dataclass(frozen=True)
 class SymbolAttribute:
     """One attribute occurrence; origin identifies its declaring symbol."""

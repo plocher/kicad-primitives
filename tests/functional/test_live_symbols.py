@@ -22,7 +22,7 @@ class LiveSymbolTests(unittest.TestCase):
     def test_live_declared_upsert_updates_same_handle_without_parent_write(
         self,
     ) -> None:
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         child = library.symbol("Child")
         before = child.attribute("Note")
         child.set_attribute("Note", "new")
@@ -45,7 +45,7 @@ class LiveSymbolTests(unittest.TestCase):
     def test_rename_preserves_identity_but_delete_recreate_does_not_rebind(
         self,
     ) -> None:
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         child = library.symbol("Child")
         library.rename_symbol("Child", "Renamed")
         self.assertIs(library.symbol("Renamed"), child)
@@ -60,7 +60,7 @@ class LiveSymbolTests(unittest.TestCase):
             library.symbol("Renamed").attribute("Note")
 
     def test_body_and_pin_handles_survive_edits_and_symbol_rename(self) -> None:
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         child = library.symbol("Child")
         body = child.ensure_body(1, 2)
         pin = body.add_pin("1", "IN", "input", x=0, y=1)

@@ -17,8 +17,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from types import MappingProxyType, TracebackType
-from typing import Literal, Self
+from types import MappingProxyType
+from typing import Literal
 
 from lossless_sexpr import ListNode, SourceSpan, TextEdit, apply_edits, parse, quote
 
@@ -89,7 +89,7 @@ class LibraryEntry:
 
 
 class LibraryTableLifecycleError(LibraryTablesError, RuntimeError):
-    """A table is closed or discarded, or an entry is stale."""
+    """A table entry handle is stale because its row was deleted."""
 
 
 def _require_table_text(label: str, value: str, *, allow_empty: bool = False) -> str:
@@ -104,24 +104,33 @@ def _require_table_text(label: str, value: str, *, allow_empty: bool = False) ->
 
 
 class LibraryTable:
-    """One physical table with buffered source and explicit persistence."""
+    """One physical table file with buffered source and explicit persistence.
+
+    Load one file with :meth:`load`. A table reached through
+    :class:`LibraryTables` also knows its scope and the path variables that
+    resolve its URIs.
+    """
 
     def __init__(
         self,
-        context: LibraryTables,
+        context: LibraryTables | None,
         path: Path,
         library_type: LibraryType,
-        scope: LibraryScope,
+        scope: LibraryScope | None,
+        *,
+        read: tuple[_symbol_persist.Fingerprint, bytes, int] | None = None,
     ) -> None:
         self._context = context
         self._path = path
         self._library_type = library_type
         self._scope = scope
-        # None: the file did not exist when opened; save creates it.
+        # None: the file did not exist when read; save creates it.
         self._fingerprint: _symbol_persist.Fingerprint | None = None
         self._mode = 0o600
         raw: bytes | None = None
-        if path.exists():
+        if read is not None:
+            self._fingerprint, raw, self._mode = read
+        elif path.exists():
             self._mode = path.stat().st_mode & 0o7777
             self._fingerprint, raw = _symbol_persist.Fingerprint.read(path)
         self._modified = False
@@ -134,14 +143,42 @@ class LibraryTable:
             self._source, table_path=path, library_type=library_type
         )
         self._entries = tuple(TableEntry(self, i) for i in range(len(self._records)))
-        self._closed = False
 
-    def _check_open(self) -> None:
-        if self._closed:
-            raise LibraryTableLifecycleError(f"Table is closed: {self._path}")
+    @classmethod
+    def load(cls, path: str | PathLike[str]) -> LibraryTable:
+        """Load one ``sym-lib-table`` or ``fp-lib-table`` file into a new model.
+
+        *path* is a filesystem path. The library type comes from the file's
+        root (``sym_lib_table`` or ``fp_lib_table``). Every call reads the
+        file again and returns a new, independent object (ADR 0010). A loaded
+        table has no :attr:`scope` and no path variables, so
+        :attr:`TableEntry.resolved_path` and :attr:`TableEntry.included_table`
+        raise :class:`LibraryTablesError` on its entries; resolve through
+        :class:`LibraryTables` for now.
+
+        Raises:
+            FileNotFoundError: the file does not exist.
+            InvalidLibraryTableError: the file is not a library table.
+        """
+        location = Path(path).expanduser().absolute()
+        info = location.stat()
+        fingerprint, raw = _symbol_persist.Fingerprint.read(location)
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise InvalidLibraryTableError(
+                f"Library table is not UTF-8: {location}"
+            ) from exc
+        library_type = _library_type_of(text, location)
+        return cls(
+            None,
+            location,
+            library_type,
+            None,
+            read=(fingerprint, raw, info.st_mode & 0o7777),
+        )
 
     def _accept_source(self, source: str, *, removed: TableEntry | None = None) -> None:
-        self._check_open()
         records = _records_from_source(
             source, table_path=self._path, library_type=self.library_type
         )
@@ -159,45 +196,46 @@ class LibraryTable:
         self._entries = tuple(handles)
         self._modified = True
 
+    def _require_context(self) -> LibraryTables:
+        if self._context is None:
+            raise LibraryTablesError(
+                f"Table was loaded alone; resolve its URIs through LibraryTables: "
+                f"{self._path}"
+            )
+        return self._context
+
     @property
     def library_type(self) -> LibraryType:
         """Symbol or footprint identity of this physical table."""
         return self._library_type
 
     @property
-    def scope(self) -> LibraryScope:
-        """Scope through which this physical table first entered its context."""
+    def scope(self) -> LibraryScope | None:
+        """Scope through which this table entered its context; ``None`` when loaded alone."""
         return self._scope
 
     @property
     def path(self) -> Path:
-        """Current physical destination, retained as diagnostic identity after close."""
+        """The file this table was read from or last saved as."""
         return self._path
 
     @property
-    def is_closed(self) -> bool:
-        """Whether this root has exited through close or terminal discard."""
-        return self._closed
-
-    @property
     def is_modified(self) -> bool:
-        """Whether an edit changed this table since it was opened or saved.
+        """Whether an edit changed this table since it was loaded or saved.
 
         Edits set the flag (ADR 0009); an edit back to the original content
         leaves it set. A successful save or save-as clears it.
         """
-        self._check_open()
         return self._modified
 
     def changed_on_disk(self) -> bool:
-        """Whether the file on disk changed since this table was opened or saved.
+        """Whether the file on disk changed since this table was loaded or saved.
 
         A ``stat()`` decides first; the file is hashed only when its size is
         equal and its stamp differs. A missing file counts as changed. For a
-        table that did not exist when opened, only a file that now exists
+        table that did not exist when read, only a file that now exists
         counts as changed. This is a query: :meth:`save` does not call it.
         """
-        self._check_open()
         return _symbol_persist.changed_on_disk(self._fingerprint, self._path)
 
     def validate(self) -> None:
@@ -208,7 +246,6 @@ class LibraryTable:
         Raises:
             InvalidLibraryTableError: the current source is not a valid table.
         """
-        self._check_open()
         _records_from_source(
             self._source, table_path=self._path, library_type=self.library_type
         )
@@ -216,12 +253,10 @@ class LibraryTable:
     @property
     def entries(self) -> tuple[TableEntry, ...]:
         """Live direct row occurrences, including nested links and repeated names."""
-        self._check_open()
         return self._entries
 
     def entry(self, nickname: str) -> TableEntry:
         """Select one direct row, rejecting missing or ambiguous nicknames."""
-        self._check_open()
         matches = tuple(e for e in self._entries if e.nickname == nickname)
         if not matches:
             raise MissingLibraryError(nickname)
@@ -239,7 +274,6 @@ class LibraryTable:
         descr: str = "",
     ) -> TableEntry:
         """Append one new direct registration in memory, preserving existing source."""
-        self._check_open()
         name = _require_table_text("Nickname", nickname).strip()
         uri = _require_table_text("URI", uri).strip()
         entry_type = _require_table_text("Entry type", entry_type).strip()
@@ -264,21 +298,19 @@ class LibraryTable:
 
     def to_bytes(self) -> bytes:
         """Preview full pending source, including opaque metadata and row flags."""
-        self._check_open()
         return self._source.encode("utf-8")
 
     def save(self) -> None:
         """Write this file only, and check nothing; failures keep pending changes.
 
         Every call replaces the file whole and atomically with
-        :meth:`to_bytes`; a table that did not exist when opened is created,
+        :meth:`to_bytes`; a table that did not exist when read is created,
         and an unchanged table writes the same bytes. The save runs no :meth:`validate` and does not compare
         the disk file with the file that was read (ADR 0010): use
         :meth:`changed_on_disk` and :meth:`validate` first when wanted. A
         deleted file is written again. A link, a multiply linked file, or a
         file with no write permission bits is refused. No backup is made.
         """
-        self._check_open()
         output = self.to_bytes()
         written = _symbol_persist.write_source(
             self._path,
@@ -297,9 +329,9 @@ class LibraryTable:
         The source file is not compared with the file that was read; use
         :meth:`changed_on_disk` for that.
         """
-        self._check_open()
         destination = Path(path).expanduser().absolute()
-        self._context._check_rebind(self, destination)
+        if self._context is not None:
+            self._context._check_rebind(self, destination)
         output = self.to_bytes()
         written = _symbol_persist.save_new_source(
             destination,
@@ -307,48 +339,12 @@ class LibraryTable:
             mode=_symbol_persist.current_mode(self._path, self._mode),
             unsupported_error=InvalidLibraryTableError,
         )
-        self._context._rebind(self, destination)
+        if self._context is not None:
+            self._context._rebind(self, destination)
+        else:
+            self._path = destination
         self._fingerprint = _symbol_persist.Fingerprint.of(output, written)
         self._modified = False
-
-    def discard(self) -> None:
-        """Abandon this artifact and invalidate its entries without writing."""
-        if self._closed:
-            return
-        self._closed = True
-        for entry in self._entries:
-            entry._alive = False
-
-    def close(self) -> None:
-        """Exit, saving first only when there are pending changes.
-
-        A clean table closes without writing, and a never-existing clean table
-        is not created. A dirty table runs :meth:`save`. If that save fails,
-        the error propagates and the table stays open with its pending
-        changes. Close is idempotent.
-        """
-        if self._closed:
-            return
-        if self.is_modified:
-            self.save()
-        self.discard()
-
-    def __enter__(self) -> Self:
-        """Use the open table as a context manager."""
-        self._check_open()
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        """Close on normal exit; discard without writing when an exception exits."""
-        if exc_type is None:
-            self.close()
-        else:
-            self.discard()
 
 
 class TableEntry:
@@ -360,7 +356,6 @@ class TableEntry:
         self._alive = True
 
     def _record(self) -> dict[str, str]:
-        self._table._check_open()
         if not self._alive:
             raise LibraryTableLifecycleError("Library table entry has been deleted")
         return self._table._records[self._index]
@@ -403,21 +398,33 @@ class TableEntry:
 
     @property
     def resolved_path(self) -> Path:
-        """URI resolved from the owning context's captured common base."""
+        """URI resolved from the owning context's captured common base.
+
+        Raises:
+            LibraryTablesError: the table was loaded alone, with no
+                :class:`LibraryTables` context to supply path variables and
+                the base directory.
+        """
+        context = self._table._require_context()
         return _resolve_entry_path(
             uri=self.uri,
-            base_directory=self._table._context.base_directory,
-            path_variables=self._table._context.path_variables,
+            base_directory=context.base_directory,
+            path_variables=context.path_variables,
         )
 
     @property
     def included_table(self) -> LibraryTable | None:
-        """Live physical nested table in this same context, or None for a leaf."""
+        """Live physical nested table in this same context, or None for a leaf.
+
+        Raises:
+            LibraryTablesError: a ``Table`` row of a table loaded alone.
+        """
         if self.entry_type != _NESTED_ENTRY_TYPE:
             return None
-        return self._table._context._table_at(
-            self.resolved_path, self._table.library_type, self._table.scope
-        )
+        context = self._table._require_context()
+        scope = self._table.scope
+        assert scope is not None  # A table in a context always has a scope.
+        return context._table_at(self.resolved_path, self._table.library_type, scope)
 
     def rename(self, nickname: str) -> None:
         """Rename this direct registration in memory, retaining row flags and metadata."""
@@ -609,14 +616,11 @@ class LibraryTables:
     ) -> LibraryTable:
         for opened in self._physical_tables.values():
             if opened.path == path.absolute() and opened.library_type == library_type:
-                opened._check_open()
                 return opened
         key = (path.resolve(), library_type)
         if key not in self._physical_tables:
             self._physical_tables[key] = LibraryTable(self, path, library_type, scope)
-        table = self._physical_tables[key]
-        table._check_open()
-        return table
+        return self._physical_tables[key]
 
     def table(self, library_type: LibraryType, scope: LibraryScope) -> LibraryTable:
         """Get the live physical primary table for this type and scope."""
@@ -627,16 +631,12 @@ class LibraryTables:
             self._primary_tables[key] = self._table_at(
                 self.table_path(library_type, scope), library_type, scope
             )
-        table = self._primary_tables[key]
-        table._check_open()
-        return table
+        return self._primary_tables[key]
 
     @property
     def is_modified(self) -> bool:
         """Whether any opened physical table retains pending changes."""
-        return any(
-            t.is_modified for t in self._physical_tables.values() if not t.is_closed
-        )
+        return any(t.is_modified for t in self._physical_tables.values())
 
     @staticmethod
     def find_libraries(
@@ -744,6 +744,21 @@ class LibraryTables:
                 )
             )
         return entries
+
+
+def _library_type_of(source: str, table_path: Path) -> LibraryType:
+    """Return the library type that a table file's root names."""
+    try:
+        roots = parse(source).roots()
+    except Exception as exc:
+        raise InvalidLibraryTableError(
+            f"Failed to parse KiCad table {table_path}: {exc}"
+        ) from exc
+    head = roots[0].head if len(roots) == 1 and isinstance(roots[0], ListNode) else None
+    for library_type, root_name in _TABLE_ROOT_NAMES.items():
+        if head == root_name:
+            return library_type
+    raise InvalidLibraryTableError(f"Expected one library table root: {table_path}")
 
 
 def _require_library_type(library_type: LibraryType) -> None:

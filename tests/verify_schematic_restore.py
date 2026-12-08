@@ -22,7 +22,7 @@ def main() -> None:
             shutil.copyfile(path, root / path.name)
         project = Project.open(root / "cpNode-IOX.kicad_pro")
         schematic = project.schematic().files[0]
-        parent = SymbolLibrary.open(root / "parent.kicad_sym")
+        parent = SymbolLibrary.load(root / "parent.kicad_sym")
         original = schematic.to_bytes()
         before = obtain_netlist(schematic.path, kicad_cli=args.kicad_cli)
         expected_before = {
@@ -42,8 +42,7 @@ def main() -> None:
         assert schematic.to_bytes() == expected_source
         assert schematic.path.read_bytes() == original
         parent.symbol("R").body(1, 0).pin("1").set(electrical_type="input")
-        parent.discard()
-        assert parent.is_closed
+        del parent  # the edit after the update does not reach the schematic
         project.save()
         after = obtain_netlist(schematic.path, kicad_cli=args.kicad_cli)
         expected_after = {key: "passive" for key in expected_before}

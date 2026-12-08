@@ -30,7 +30,7 @@ class AttributeEditTests(unittest.TestCase):
             "  ))\r\n"
         ).encode()
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         snapshot = library.symbol("Café")
         value = 'Résumé "quoted" \\ path\nnext\tline'
         library.symbol("Café").set_attribute("Description", value)
@@ -54,14 +54,14 @@ class AttributeEditTests(unittest.TestCase):
             self.path.read_bytes(), expected.replace(b'"new"', b'"third"', 1)
         )
         self.assertEqual(
-            SymbolLibrary.open(self.path).symbol("Café").attribute("Note").value,
+            SymbolLibrary.load(self.path).symbol("Café").attribute("Note").value,
             "third",
         )
 
     def test_equal_value_is_a_lexical_no_op_and_save_keeps_the_bytes(self) -> None:
         original = b'(kicad_symbol_lib (version 20251024) (symbol "A" (property "Note" "a\\q")))'
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.symbol("A").set_attribute("Note", "aq")
         self.assertFalse(library.is_modified)
         library.save()
@@ -73,7 +73,7 @@ class AttributeEditTests(unittest.TestCase):
           (symbol "Child" (extends "Root") (property "Note" "child"))
           (symbol "Root" (property "Description" "parent") (property "Note" "base")))"""
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.symbol("Child").set_attribute("Description", "local description")
         self.assertEqual(
             library.symbol("Root").attribute("Description").value, "parent"
@@ -112,17 +112,16 @@ class AttributeEditTests(unittest.TestCase):
             with self.subTest(nodes=nodes):
                 original = f"(kicad_symbol_lib (version 20251024) {nodes})".encode()
                 self.path.write_bytes(original)
-                library = SymbolLibrary.open(self.path)
+                library = SymbolLibrary.load(self.path)
                 with self.assertRaises(error):
                     library.symbol(symbol).set_attribute(key, "replacement")
                 self.assertEqual(library.to_bytes(), original)
                 self.assertEqual(self.path.read_bytes(), original)
-                library.discard()
 
     def test_invalid_value_fails_before_mutation(self) -> None:
         original = b'(kicad_symbol_lib (version 20251024) (symbol "A" (property "Note" "old")))'
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         for value in ("\x00", "\ud800", 123):
             with (
                 self.subTest(value=repr(value)),
@@ -152,7 +151,7 @@ class AttributeInsertDeleteTests(unittest.TestCase):
             ")\r\n"
         ).encode()
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.symbol("Café").add_attribute("Role", "DEVICE")
         expected = original.replace(
             b'(property "Description" "old")',
@@ -172,14 +171,14 @@ class AttributeInsertDeleteTests(unittest.TestCase):
         self.assertTrue(library.symbol("Café").attribute("KLC_S3.3").is_private)
         self.assertEqual(library.symbol("Café").attribute("KLC_S3.3").value, "reason")
         library.save()
-        reopened = SymbolLibrary.open(self.path)
+        reopened = SymbolLibrary.load(self.path)
         self.assertEqual(reopened.symbol("Café").attribute("Role").value, "DEVICE")
         self.assertTrue(reopened.symbol("Café").attribute("KLC_S3.3").is_private)
 
     def test_add_attribute_when_symbol_has_no_attributes(self) -> None:
         original = b'(kicad_symbol_lib (version 20251024) (symbol "A" (extends "B")))'
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.symbol("A").add_attribute("Note", "fresh")
         self.assertEqual(library.symbol("A").attribute("Note").value, "fresh")
         self.assertIn(b'(property "Note" "fresh"', library.to_bytes())
@@ -200,7 +199,7 @@ class AttributeInsertDeleteTests(unittest.TestCase):
             b")\n"
         )
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.symbol("Part").delete_attribute("Note")
         expected = original.replace(b'\n    (property "Note" "drop")', b"", 1)
         self.assertEqual(library.to_bytes(), expected)
@@ -214,7 +213,7 @@ class AttributeInsertDeleteTests(unittest.TestCase):
         )
         library.save()
         self.assertEqual(
-            [p.name for p in SymbolLibrary.open(self.path).symbol("Part").attributes],
+            [p.name for p in SymbolLibrary.load(self.path).symbol("Part").attributes],
             ["Description"],
         )
 
@@ -223,7 +222,7 @@ class AttributeInsertDeleteTests(unittest.TestCase):
           (symbol "Child" (extends "Root") (property "Note" "child"))
           (symbol "Root" (property "Description" "parent") (property "Note" "base")))"""
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.symbol("Child").add_attribute("Description", "local")
         self.assertEqual(
             library.symbol("Root").attribute("Description").value, "parent"
@@ -244,7 +243,7 @@ class AttributeInsertDeleteTests(unittest.TestCase):
             (symbol "Root_1_1"
               (pin input line (at 0 0 0) (length 1) (name "IN") (number "1")))))"""
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.symbol("Child").delete_attribute("Description")
         with self.assertRaises(KeyError):
             library.symbol("Child").attribute("Description")
@@ -293,7 +292,7 @@ class AttributeInsertDeleteTests(unittest.TestCase):
             with self.subTest(nodes=nodes, action=action):
                 original = f"(kicad_symbol_lib (version 20251024) {nodes})".encode()
                 self.path.write_bytes(original)
-                library = SymbolLibrary.open(self.path)
+                library = SymbolLibrary.load(self.path)
                 with self.assertRaises(error):
                     if action == "add":
                         library.symbol(symbol).add_attribute(key, "replacement")
@@ -301,12 +300,11 @@ class AttributeInsertDeleteTests(unittest.TestCase):
                         library.symbol(symbol).delete_attribute(key)
                 self.assertEqual(library.to_bytes(), original)
                 self.assertEqual(self.path.read_bytes(), original)
-                library.discard()
 
     def test_add_invalid_value_fails_before_mutation(self) -> None:
         original = b'(kicad_symbol_lib (version 20251024) (symbol "A"))'
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         for value in ("\x00", "\ud800", 123):
             with (
                 self.subTest(value=repr(value)),
@@ -320,7 +318,7 @@ class AttributeInsertDeleteTests(unittest.TestCase):
             b'(kicad_symbol_lib (version 20231618) (symbol "A" (property "Note" "x")))'
         )
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         with self.assertRaises(UnsupportedOperationError):
             library.symbol("A").add_attribute("Role", "X")
         with self.assertRaises(UnsupportedOperationError):
@@ -351,7 +349,7 @@ class PinEditTests(unittest.TestCase):
             b")\r\n"
         )
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.symbol("Part").body(1, 1).add_pin(
             "2", "B", "input", x=5.08, y=0.0, rotation=180.0, length=2.54, shape="line"
         )
@@ -384,7 +382,7 @@ class PinEditTests(unittest.TestCase):
         self.assertEqual([p.number for p in body12.pins], ["1"])
         self.assertEqual(body12.pins[0].name, "A")
         library.save()
-        reopened = SymbolLibrary.open(self.path)
+        reopened = SymbolLibrary.load(self.path)
         body = next(b for b in reopened.symbol("Part").bodies if b.body_style == 1)
         self.assertEqual([p.number for p in body.pins], ["1", "2"])
 
@@ -400,7 +398,7 @@ class PinEditTests(unittest.TestCase):
             b")\n"
         )
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.symbol("Part").body(1, 1).pin("1").set(
             name="IN", x=2.54, y=-1.27, rotation=90.0, length=2.54
         )
@@ -448,7 +446,7 @@ class PinEditTests(unittest.TestCase):
             b")\n"
         )
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.symbol("Part").body(1, 1).pin("1").delete()
         expected = original.replace(
             b"      (pin passive line (at 0 0 0) (length 1)\n"
@@ -471,7 +469,7 @@ class PinEditTests(unittest.TestCase):
             (symbol "Root_1_1"
               (pin input line (at 0 0 0) (length 1) (name "IN") (number "1")))))"""
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         with self.assertRaises(KeyError):
             library.symbol("Child").body(1, 1).add_pin(
                 "2", "OUT", "output", x=0.0, y=0.0
@@ -531,7 +529,7 @@ class PinEditTests(unittest.TestCase):
             with self.subTest(nodes=nodes, action=action):
                 original = f"(kicad_symbol_lib (version 20251024) {nodes})".encode()
                 self.path.write_bytes(original)
-                library = SymbolLibrary.open(self.path)
+                library = SymbolLibrary.load(self.path)
                 with self.assertRaises(error):
                     if action == "add":
                         library.symbol(symbol).body(unit, style).add_pin(
@@ -545,7 +543,6 @@ class PinEditTests(unittest.TestCase):
                         library.symbol(symbol).body(unit, style).pin(number).delete()
                 self.assertEqual(library.to_bytes(), original)
                 self.assertEqual(self.path.read_bytes(), original)
-                library.discard()
 
     def test_pin_ops_reject_readonly_format_and_invalid_values(self) -> None:
         original = (
@@ -554,7 +551,7 @@ class PinEditTests(unittest.TestCase):
             b' (pin passive line (at 0 0 0) (length 1) (name "A") (number "1")))))'
         )
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         with self.assertRaises(UnsupportedOperationError):
             library.symbol("A").body(1, 1).add_pin("2", "B", "passive", x=0.0, y=0.0)
         with self.assertRaises(UnsupportedOperationError):
@@ -562,7 +559,6 @@ class PinEditTests(unittest.TestCase):
         with self.assertRaises(UnsupportedOperationError):
             library.symbol("A").body(1, 1).pin("1").delete()
         self.assertEqual(library.to_bytes(), original)
-        library.discard()
 
         current = (
             b'(kicad_symbol_lib (version 20251024) (symbol "A"'
@@ -570,7 +566,7 @@ class PinEditTests(unittest.TestCase):
             b' (pin passive line (at 0 0 0) (length 1) (name "A") (number "1")))))'
         )
         self.path.write_bytes(current)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         with self.assertRaises(ValueError):
             library.symbol("A").body(1, 1).add_pin("", "B", "passive", x=0.0, y=0.0)
         with self.assertRaises(ValueError):
@@ -602,7 +598,7 @@ class GraphicsAnchorTests(unittest.TestCase):
             b")\n"
         )
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.symbol("Part").ensure_body(0, 1)
         library.symbol("Part").body(0, 1).add_rectangle(
             start=(-2.54, 2.54), end=(2.54, -2.54)
@@ -634,7 +630,7 @@ class GraphicsAnchorTests(unittest.TestCase):
             b'(kicad_symbol_lib (version 20231618) (symbol "A" (symbol "A_1_1")))'
         )
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         with self.assertRaises(UnsupportedOperationError):
             library.symbol("A").ensure_body(0, 1)
         with self.assertRaises(UnsupportedOperationError):
@@ -657,7 +653,7 @@ class GraphicsAnchorTests(unittest.TestCase):
             b' (name "A") (number "1")))))'
         )
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.symbol("A").ensure_body(0, 1)
         library.symbol("A").body(0, 1).add_rectangle(start=(0.0, 1.0), end=(1.0, 0.0))
         out = Path(self.temp.name) / "svg-out"
@@ -709,7 +705,7 @@ class SymbolLifecycleTests(unittest.TestCase):
             b")\n"
         )
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         library.create_symbol("Empty")
         library.create_symbol("Derived", extends="Root")
         self.assertIsNone(library.symbol("Empty").extends)
@@ -744,7 +740,7 @@ class SymbolLifecycleTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), original)  # no save yet
         library.save()
         self.assertEqual(
-            [s.name for s in SymbolLibrary.open(self.path).symbols],
+            [s.name for s in SymbolLibrary.load(self.path).symbols],
             [],
         )
 
@@ -755,7 +751,7 @@ class SymbolLifecycleTests(unittest.TestCase):
             b' (symbol "B" (extends "A")))'
         )
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         cases = (
             lambda: library.create_symbol("A"),
             lambda: library.rename_symbol("A", "B"),
@@ -796,8 +792,8 @@ class SymbolLifecycleTests(unittest.TestCase):
             b")\n"
         )
         dest_path.write_bytes(dest_original)
-        source = SymbolLibrary.open(source_path)
-        dest = SymbolLibrary.open(dest_path)
+        source = SymbolLibrary.load(source_path)
+        dest = SymbolLibrary.load(dest_path)
 
         dest.copy_symbol_from(source, "Root", "ImportedRoot")
         copied = dest.symbol("ImportedRoot")
@@ -823,7 +819,7 @@ class SymbolLifecycleTests(unittest.TestCase):
         self.assertEqual(source_path.read_bytes(), source_original)
         self.assertEqual(dest_path.read_bytes(), dest_original)
         dest.save()
-        reopened = SymbolLibrary.open(dest_path)
+        reopened = SymbolLibrary.load(dest_path)
         self.assertEqual(
             [s.name for s in reopened.symbols],
             ["Keep", "ImportedRoot", "Root", "Child"],
@@ -857,10 +853,10 @@ class SymbolLifecycleTests(unittest.TestCase):
             encoding="utf-8",
         )
         tables = LibraryTables.open(config_home=config_home)
-        source = SymbolLibrary.open(
+        source = SymbolLibrary.load(
             tables.resolve("Src", library_type="symbol").resolved_path
         )
-        dest = SymbolLibrary.open(
+        dest = SymbolLibrary.load(
             tables.resolve("Dst", library_type="symbol").resolved_path
         )
         dest.copy_symbol_from(source, "Part", "Imported")
@@ -875,7 +871,7 @@ class SymbolLifecycleTests(unittest.TestCase):
             b'(kicad_symbol_lib (version 20231618) (symbol "A" (symbol "A_1_1")))'
         )
         self.path.write_bytes(original)
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         with self.assertRaises(UnsupportedOperationError):
             library.create_symbol("B")
         with self.assertRaises(UnsupportedOperationError):

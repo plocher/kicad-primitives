@@ -71,14 +71,13 @@ class EmbeddedRestoreTests(unittest.TestCase):
         self.parent_path.write_text(
             f"(kicad_symbol_lib (version 20251024) {PARENT})", encoding="utf-8"
         )
-        self.parent = SymbolLibrary.open(self.parent_path)
+        self.parent = SymbolLibrary.load(self.parent_path)
         self.project = Project.open(self.directory)
         self.schematic = self.project.schematic().files[0]
 
     def reopen_parent(self) -> SymbolLibrary:
-        """Exit the registered parent and read the file on disk again."""
-        self.parent.discard()
-        self.parent = SymbolLibrary.open(self.parent_path)
+        """Load the parent file on disk again, as a new model."""
+        self.parent = SymbolLibrary.load(self.parent_path)
         return self.parent
 
     def test_selected_restore_is_exact_and_preserves_stable_placed_objects(
@@ -206,29 +205,12 @@ class EmbeddedRestoreTests(unittest.TestCase):
                     )
                 self.assertEqual(schematic.to_bytes(), source.encode())
 
-    def test_closed_parent_restore_fails_before_pending_or_disk_changes(self) -> None:
-        for decision in ("discard", "close"):
-            with self.subTest(decision=decision):
-                parent = self.reopen_parent()
-                if decision == "close":
-                    parent.save()
-                    parent.close()
-                else:
-                    parent.discard()
-                with self.assertRaises(RuntimeError):
-                    self.schematic.embedded_symbol("Test:Part").update_from_library(
-                        parent, "Parent"
-                    )
-                self.assertEqual(self.schematic.to_bytes(), SOURCE.encode())
-                self.assertEqual(self.path.read_bytes(), SOURCE.encode())
-                self.assertFalse(self.project.is_modified)
-
-    def test_captured_restore_intent_survives_parent_terminal_exit(self) -> None:
+    def test_update_does_not_depend_on_the_library_model_afterwards(self) -> None:
         self.schematic.embedded_symbol("Test:Part").update_from_library(
             self.parent, "Parent"
         )
         expected = self.schematic.to_bytes()
-        self.parent.discard()
+        del self.parent  # a dropped library model changes nothing
         self.project.save()
         self.assertEqual(self.path.read_bytes(), expected)
         self.assertFalse(self.project.is_modified)
@@ -282,14 +264,13 @@ class EmbeddedRestoreTests(unittest.TestCase):
         import shutil
 
         fixtures = Path(__file__).resolve().parents[1] / "fixtures/schematics"
-        self.parent.discard()
         native = self.directory / "native"
         native.mkdir()
         for path in (fixtures / "embedded-restore").glob("*.kicad_*"):
             shutil.copyfile(path, native / path.name)
         project = Project.open(native / "cpNode-IOX.kicad_pro")
         schematic = project.schematic().files[0]
-        parent = SymbolLibrary.open(native / "parent.kicad_sym")
+        parent = SymbolLibrary.load(native / "parent.kicad_sym")
         schematic.embedded_symbol("SPCoast:R").update_from_library(parent, "R")
         self.assertEqual(
             schematic.to_bytes(),

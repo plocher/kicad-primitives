@@ -17,7 +17,6 @@ from tempfile import TemporaryDirectory
 
 from kicad_primitives.footprints import (
     Footprint,
-    FootprintConflictError,
     FootprintLibrary,
     FootprintLifecycleError,
     FootprintSummary,
@@ -27,7 +26,6 @@ from kicad_primitives.footprints import (
     UnsupportedOperationError,
     matches_filters,
 )
-from kicad_primitives.tables import LibraryTables
 
 FIXTURE = (
     Path(__file__).resolve().parents[1] / "fixtures" / "footprints" / "Fixture.pretty"
@@ -51,8 +49,7 @@ class FootprintCase(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.real_root = self.root.resolve()
         shutil.copytree(FIXTURE, self.root / "Fixture.pretty")
-        self.library = FootprintLibrary.open(self.root / "Fixture.pretty")
-        self.addCleanup(self.library.discard)
+        self.library = FootprintLibrary.load(self.root / "Fixture.pretty")
         self.path = self.library.path
 
     def read(self, name: str) -> bytes:
@@ -74,7 +71,6 @@ class SummaryTests(FootprintCase):
         self.assertEqual(self.library.name, "Fixture")
         self.assertEqual(self.library.path, self.real_root / "Fixture.pretty")
         self.assertTrue(self.library.path.is_absolute())
-        self.assertEqual(self.library.on_close, "save")
         for summary in self.library.summaries:
             self.assertIsInstance(summary, FootprintSummary)
             self.assertEqual(summary.path, self.path / f"{summary.name}.kicad_mod")
@@ -173,7 +169,7 @@ class SummaryTests(FootprintCase):
 
 
 class LiveFootprintTests(FootprintCase):
-    def test_footprint_is_the_same_object_while_open(self) -> None:
+    def test_footprint_is_the_same_object_inside_one_model(self) -> None:
         first = self.library.footprint("R_0603")
         self.assertIs(self.library.footprint("R_0603"), first)
         self.assertIs(first.library, self.library)
@@ -182,13 +178,8 @@ class LiveFootprintTests(FootprintCase):
         self.assertFalse(self.library.is_modified)
         self.assertEqual(first.to_bytes(), self.read("R_0603"))
         self.assertEqual(first.summary, self.library.summary("R_0603"))
-        first.discard()
-        self.assertTrue(first.is_closed)
-        self.assertEqual(self.library.footprints, ())
-        second = self.library.footprint("R_0603")
-        self.assertIsNot(second, first)
-        with self.assertRaises(FootprintLifecycleError):
-            first.pads  # noqa: B018
+        other = FootprintLibrary.load(self.path)
+        self.assertIsNot(other.footprint("R_0603"), first)
         with self.assertRaises(KeyError):
             self.library.footprint("Missing")
         with self.assertRaises(InvalidFootprintError):
@@ -198,23 +189,18 @@ class LiveFootprintTests(FootprintCase):
         with self.assertRaises(ValueError):
             self.library.footprint("../R_0603")
 
-    def test_open_then_close_writes_nothing(self) -> None:
+    def test_load_and_read_write_nothing(self) -> None:
         before = {
             p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.path.iterdir()
         }
-        library = FootprintLibrary.open(self.path)
-        self.assertIs(library, self.library)
+        library = FootprintLibrary.load(self.path)
+        self.assertIsNot(library, self.library)
         library.footprint("R_0603")
         library.footprint("Legacy")
-        library.close()
-        library.close()
-        self.assertTrue(library.is_closed)
         after = {
             p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.path.iterdir()
         }
         self.assertEqual(after, before)
-        with self.assertRaises(FootprintLifecycleError):
-            library.summaries  # noqa: B018
 
 
 class RefreshTests(FootprintCase):
@@ -323,8 +309,7 @@ class DirectoryOperationTests(FootprintCase):
     def test_copy_from_another_open_library(self) -> None:
         other_path = self.root / "Other.pretty"
         other_path.mkdir()
-        other = FootprintLibrary.open(other_path)
-        self.addCleanup(other.discard)
+        other = FootprintLibrary.load(other_path)
         self.assertEqual(other.summaries, ())
         other.copy_from(self.library, "Ganged_A1_B12", "Imported")
         self.assertEqual([s.name for s in other.summaries], ["Imported"])
@@ -334,20 +319,12 @@ class DirectoryOperationTests(FootprintCase):
         )
         with self.assertRaises(TypeError):
             other.copy_from(self.path, "R_0603", "X")  # type: ignore[arg-type]
-        empty = self.root / "Empty.pretty"
-        empty.mkdir()
-        closed = FootprintLibrary.open(empty)
-        self.assertEqual(closed.summaries, ())
-        closed.discard()
-        with self.assertRaises(FootprintLifecycleError):
-            other.copy_from(closed, "R_0603", "X")
 
     def test_delete_removes_the_file_and_invalidates_an_open_handle(self) -> None:
         live = self.library.footprint("Legacy")
         self.library.delete("Legacy")
         self.assertFalse((self.path / "Legacy.kicad_mod").exists())
         self.assertNotIn("Legacy", [s.name for s in self.library.summaries])
-        self.assertTrue(live.is_closed)
         with self.assertRaises(FootprintLifecycleError):
             live.to_bytes()
         with self.assertRaises(KeyError):
@@ -395,28 +372,26 @@ class DirectoryOperationTests(FootprintCase):
             self.library.rename("Legacy", "Ganged_A1_B12")
         self.assertTrue((self.path / "Legacy.kicad_mod").exists())
 
-    def test_rename_refuses_when_an_open_handle_is_stale(self) -> None:
+    def test_rename_checks_nothing_and_changed_on_disk_is_the_check(self) -> None:
+        # ADR 0010: the rename does not compare the disk file with the file
+        # the live footprint read; the client asks changed_on_disk() first.
         live = self.library.footprint("R_0603")
-        live.set_attribute("Value", "pending")
+        live.set_attribute("Note", "pending")
         original = self.read("R_0603")
         foreign = original.replace(b'(tags "resistor 0603")', b'(tags "foreign")')
         (self.path / "R_0603.kicad_mod").write_bytes(foreign)
-        with self.assertRaises(FootprintConflictError) as raised:
-            self.library.rename("R_0603", "R_0603_New")
-        self.assertIn("R_0603.kicad_mod", str(raised.exception))
-        self.assertEqual(self.read("R_0603"), foreign)
-        self.assertFalse((self.path / "R_0603_New.kicad_mod").exists())
-        self.assertIs(self.library.footprint("R_0603"), live)
-        self.assertTrue(live.is_modified)
         self.assertTrue(live.changed_on_disk())
+        self.library.rename("R_0603", "R_0603_New")
+        self.assertIn(b'(tags "foreign")', self.read("R_0603_New"))
+        self.assertIs(self.library.footprint("R_0603_New"), live)
+        self.assertTrue(live.is_modified)
+        self.assertEqual(live.tags, "resistor 0603")  # its pending content
         self.assertFalse(any(p.suffix == ".tmp" for p in self.path.iterdir()))
 
     def test_library_under_a_symlinked_parent_binds_to_the_real_path(self) -> None:
         link = self.root / "via-link"
         link.symlink_to(self.real_root, target_is_directory=True)
-        self.library.discard()
-        library = FootprintLibrary.open(link / "Fixture.pretty")
-        self.addCleanup(library.discard)
+        library = FootprintLibrary.load(link / "Fixture.pretty")
         self.assertEqual(library.path, self.real_root / "Fixture.pretty")
         library.create("Linked")
         library.rename("Linked", "Linked2")
@@ -441,46 +416,20 @@ class DirectoryOperationTests(FootprintCase):
             self.library.footprint("Dangling")
 
 
-class OpenTests(unittest.TestCase):
-    def test_open_by_nickname_and_path_is_the_same_object(self) -> None:
+class LoadTests(unittest.TestCase):
+    def test_load_takes_a_directory_path_and_returns_a_new_model(self) -> None:
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            config_home = root / "10.0"
-            config_home.mkdir()
             path = root / "Fixture.pretty"
             shutil.copytree(FIXTURE, path)
-            (config_home / "fp-lib-table").write_text(
-                "(fp_lib_table\n  (version 7)\n"
-                f'  (lib (name "Fixture") (type "KiCad") (uri "{path}")'
-                ' (options "") (descr ""))\n)\n',
-                encoding="utf-8",
-            )
-            tables = LibraryTables.open(config_home=config_home)
-            library = FootprintLibrary.open("Fixture", tables=tables, on_close="raise")
+            library = FootprintLibrary.load(path)
             self.assertEqual(library.path, path.resolve())
-            self.assertEqual(library.on_close, "raise")
-            self.assertIs(FootprintLibrary.open(path, on_close="raise"), library)
-            self.assertIs(
-                FootprintLibrary.open(str(path), tables=tables, on_close="raise"),
-                library,
-            )
-            with self.assertRaises(ValueError):
-                FootprintLibrary.open(path)  # default "save" differs from "raise"
+            self.assertIsNot(FootprintLibrary.load(str(path)), library)
             with self.assertRaises(TypeError):
-                FootprintLibrary(path, "save")
-            library.discard()
-            reopened = FootprintLibrary.open(path)
-            self.assertIsNot(reopened, library)
-            self.assertEqual(reopened.on_close, "save")
-            reopened.close()
+                FootprintLibrary(path)
             with self.assertRaises(NotADirectoryError):
-                FootprintLibrary.open(root / "Missing.pretty")
-            with self.assertRaises(ValueError):
-                FootprintLibrary.open(path, on_close="ask")  # type: ignore[arg-type]
-            self.assertIsInstance(
-                FootprintLibrary.open(path).footprint("R_0603"), Footprint
-            )
-            FootprintLibrary.open(path).discard()
+                FootprintLibrary.load(root / "Missing.pretty")
+            self.assertIsInstance(library.footprint("R_0603"), Footprint)
 
 
 if __name__ == "__main__":

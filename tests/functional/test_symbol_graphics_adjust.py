@@ -5,7 +5,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from kicad_primitives.symbols import (
-    LibraryLifecycleError,
     StaleSymbolError,
     SymbolLibrary,
     SymbolRectangle,
@@ -51,7 +50,7 @@ class GraphicsAdjustTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "Parts.kicad_sym"
         self.path.write_bytes(SOURCE)
-        self.library = SymbolLibrary.open(self.path)
+        self.library = SymbolLibrary.load(self.path)
         self.body = self.library.symbol("Part").body(0, 1)
 
     def test_handles_are_live_and_stable_across_unrelated_edits(self) -> None:
@@ -141,35 +140,25 @@ class GraphicsAdjustTests(unittest.TestCase):
                 action()
         self.assertEqual(self.library.to_bytes(), SOURCE)
 
-    def test_readonly_format_and_lifecycle_invalidate(self) -> None:
+    def test_readonly_format_and_deleted_symbol_invalidate(self) -> None:
         old = SOURCE.replace(b"20251024", b"20231120")
         self.path.write_bytes(old)
-        self.library.discard()
-        library = SymbolLibrary.open(self.path)
+        library = SymbolLibrary.load(self.path)
         rect = library.symbol("Part").body(0, 1).rectangles[0]
         with self.assertRaises(UnsupportedOperationError):
             rect.set(start=(0, 0))
         with self.assertRaises(UnsupportedOperationError):
             rect.delete()
         self.assertEqual(library.to_bytes(), old)
-        library.discard()
 
         self.path.write_bytes(SOURCE)
-        self.library = SymbolLibrary.open(self.path)
+        self.library = SymbolLibrary.load(self.path)
         self.body = self.library.symbol("Part").body(0, 1)
         rect, text = self.body.rectangles[0], self.body.texts[0]
         self.library.delete_symbol("Part")
         for action in (lambda: rect.set(start=(0, 0)), text.delete):
             with self.assertRaises(StaleSymbolError):
                 action()
-
-    def test_discard_invalidates_graphic_handles(self) -> None:
-        rect = self.body.rectangles[0]
-        self.library.discard()
-        with self.assertRaises(StaleSymbolError):
-            rect.set(start=(0, 0))
-        with self.assertRaises(LibraryLifecycleError):
-            self.library.to_bytes()
 
     def test_save_persists_graphics_edits_explicitly(self) -> None:
         self.body.rectangles[1].delete()
@@ -179,7 +168,7 @@ class GraphicsAdjustTests(unittest.TestCase):
         self.library.save()
         self.assertEqual(self.path.read_bytes(), pending)
         self.assertEqual(
-            SymbolLibrary.open(self.path).symbol("Part").body(0, 1).texts[0].text,
+            SymbolLibrary.load(self.path).symbol("Part").body(0, 1).texts[0].text,
             "SAVED",
         )
 
