@@ -12,6 +12,8 @@ from __future__ import annotations
 from os import PathLike
 from typing import NoReturn
 
+from ._not_implemented import FileKindNotImplementedError, OperationNotImplementedError
+
 __all__ = [
     "Board",
     "DesignBlockLibraryTable",
@@ -19,12 +21,9 @@ __all__ = [
     "DrawingSheet",
     "FileKindNotImplementedError",
     "Jobset",
+    "OperationNotImplementedError",
     "ProjectLocalSettings",
 ]
-
-
-class FileKindNotImplementedError(NotImplementedError):
-    """This KiCad file kind has no loader yet; nothing was read or written."""
 
 
 class _Placeholder:

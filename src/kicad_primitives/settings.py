@@ -16,10 +16,14 @@ from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
 from types import MappingProxyType
+from typing import NoReturn
+
+from ._not_implemented import OperationNotImplementedError
 
 __all__ = [
     "AutoBackup",
     "InvalidSettingsError",
+    "OperationNotImplementedError",
     "Settings",
     "find_config_dir",
 ]
@@ -85,8 +89,9 @@ class AutoBackup:
 class Settings:
     """One ``kicad_common.json`` file: path variables and plain settings data.
 
-    Make one with :meth:`load` or :meth:`empty`. The model is read-only in
-    this release: it has no edit and no save.
+    Make one with :meth:`load` or :meth:`empty`. It has no edit operations
+    yet, and :meth:`save` and :meth:`save_as` raise
+    :class:`OperationNotImplementedError`.
     """
 
     def __init__(self, path: Path, data: dict[str, object]) -> None:
@@ -132,6 +137,26 @@ class Settings:
     def path(self) -> Path:
         """The file this model was loaded from, or is for."""
         return self._path
+
+    def save(self) -> NoReturn:
+        """Not implemented: raise before any disk access.
+
+        Raises:
+            OperationNotImplementedError: always; nothing is written.
+        """
+        raise OperationNotImplementedError(
+            f"Settings.save is not implemented yet: {self._path}"
+        )
+
+    def save_as(self, path: str | PathLike[str]) -> NoReturn:
+        """Not implemented: raise before any disk access.
+
+        Raises:
+            OperationNotImplementedError: always; nothing is written.
+        """
+        raise OperationNotImplementedError(
+            f"Settings.save_as is not implemented yet: {path}"
+        )
 
     @property
     def data(self) -> dict[str, object]:
