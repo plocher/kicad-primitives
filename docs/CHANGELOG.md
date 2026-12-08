@@ -14,6 +14,7 @@
 
 - Split the footprint models by level (#100). Breaking, pre-1.0:
   - Add `Footprint.load(path)`: one `.kicad_mod` file as a level-0 model, a new independent model on every call.
+  - Add `Footprint.rename(new_name)`: KiCad's in-memory rename (internal name and a matching Value), which sets the edit mark and binds the model to `<directory>/<new_name>.kicad_mod`; `save()` writes the new file and leaves the old one (owner, 2026-12-08).
   - `FootprintLibrary` is now the directory's table of contents plus two immediate file operations: `load(path)`, `path`, `name`, `summaries`, `summary(name)`, `failures`, `refresh()`, `delete(name)`, and `rename(old, new)`.
   - `rename` follows KiCad for a footprint that is not open: rewrite the internal name and a matching Value, delete the old file, then write the new one, so a case-only rename works on a case-insensitive file system (owner, 2026-12-08). A write failure after the delete raises the new `FootprintRenameError`, which carries the content. It touches no loaded model.
   - Remove the level-1 membership from `FootprintLibrary`: `footprint(name)`, `footprints`, `is_modified`, the live-footprint cache, and the live-handle updates. Remove `create`, `copy`, and `copy_from`; they are level-0 sequences (create: `Footprint.empty(p).save_as(p)`; copy: `Footprint.load(a).save_as(b)`).

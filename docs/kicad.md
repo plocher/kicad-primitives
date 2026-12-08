@@ -114,7 +114,7 @@ library.delete("Legacy_New")                         # deletes the file; drops a
 - `footprints` lists the live footprints; `is_modified` tells whether any has an edit mark.
 - `rename(old, new)` follows KiCad's footprint editor:
   - A live footprint: a pending edit, as for an open footprint in KiCad. The internal name and a Value that equalled the old name change in memory, and the edit mark is set. No file changes. Until the save, the old name is not available (`KeyError`).
-  - A footprint that is not live: the level-0 `FootprintLibrary.rename` (delete the old file, then write the new one), now ([footprint-libraries.md](footprint-libraries.md#rename)).
+  - A footprint that is not live: the level-0 `FootprintLibrary.rename` (delete the old file, then write the new one), now ([footprint-libraries.md](footprint-libraries.md#rename-a-footprint-file)).
   - A different file or live footprint with the new name raises `FileExistsError`.
 - `save(name)` saves the live footprint. For a pending rename it follows KiCad's save of a renamed footprint (`pcbnew/footprint_libraries_utils.cpp`): write the new file first, then delete the old one, so a failed write loses nothing. For a case-only rename on a case-insensitive file system, both names are one file: the old name is deleted first, then the new file is written; the content stays in the live model. A name that is not live raises `KeyError`. `footprint.save()` also works for a footprint without a pending rename.
 - `delete(name)` deletes the file and drops the live footprint. For a pending rename it deletes the old file. The dropped object stays a valid level-0 model; its `save()` would write the file again.

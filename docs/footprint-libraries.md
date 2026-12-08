@@ -15,7 +15,7 @@ The package remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
-- **Supported, `Footprint`:** `Footprint.load(path)`, a new independent model on every call; `Footprint.empty(path)` for a new file; immutable `Pad` values; `pad_count`, `unique_pad_count`, and `matches_filters`; attribute set, add, and delete; `validate()`; `changed_on_disk()`; bare `save()`; `save_as(path)`.
+- **Supported, `Footprint`:** `Footprint.load(path)`, a new independent model on every call; `Footprint.empty(path)` for a new file; immutable `Pad` values; `pad_count`, `unique_pad_count`, and `matches_filters`; attribute set, add, and delete; `rename(new_name)` in memory; `validate()`; `changed_on_disk()`; bare `save()`; `save_as(path)`.
 - **Supported, `FootprintLibrary`:** `load(path)` of a directory, a new independent model on every call; cached `summaries` and `summary(name)`; per-file `failures`; explicit `refresh()`; `delete(name)`; `rename(old, new)`.
 - **Sequences, not primitives:** create and copy (see [Create and copy](#create-and-copy)).
 - **Defined, explicit failure:** edits, `validate()`, and writes on any format other than `20260206`; future formats on read; links and read-only files on same-location save; an existing `save_as` destination; ambiguous attribute identity; invalid names.
@@ -132,14 +132,25 @@ library.delete("New_Part")
 
 `delete(name)` removes `<name>.kicad_mod` from the directory now and drops its row from the table of contents. It sets no edit mark. A loaded `Footprint` model of that file is not told: its `changed_on_disk()` becomes true, and a later `save()` writes the file again. A missing file raises `KeyError`; a name with a path separator, `:`, NUL, or surrounding whitespace raises `ValueError`.
 
-### Rename
+### Rename one footprint in memory
+
+```python
+footprint = Footprint.load(pretty / "R_0603_Custom.kicad_mod")
+footprint.rename("R_0603_Mine")   # memory only
+print(footprint.name, footprint.path)   # R_0603_Mine, .../R_0603_Mine.kicad_mod
+footprint.save()                  # writes R_0603_Mine.kicad_mod; the old file stays
+```
+
+`footprint.rename(new_name)` is KiCad's rename of an open footprint: the internal name becomes the new name, a Value that equalled the old name follows it, and the edit mark is set. No file changes. A footprint's name is its file stem, so the model binds to `<directory>/<new_name>.kicad_mod` at once, and `save()` writes that file (KiCad: the name changes now, the file follows at save). The old file is not touched; delete it with `library.delete(old)` when wanted, or use `library.rename` below. A rename to the current name is a no-op; an invalid name raises `ValueError`.
+
+### Rename a footprint file
 
 ```python
 library.rename("R_0603_Custom", "R_0603_Mine")
 library.rename("r_0603_mine", "R_0603_Mine")   # a case-only rename works too
 ```
 
-`rename(old, new)` follows KiCad's rename of a footprint that is not open (`pcbnew/tools/footprint_editor_control.cpp`, `FOOTPRINT_EDITOR_CONTROL::RenameFootprint`): it reads the old file, sets the internal name to the new name and a Value that equalled the old name to the new name, deletes the old file, and then writes the new file atomically with the old permission mode. The delete comes first, so a case-only rename works on a case-insensitive file system, where both names are one file. Other bytes are preserved. The table of contents follows at once.
+`library.rename(old, new)` follows KiCad's rename of a footprint that is not open (`pcbnew/tools/footprint_editor_control.cpp`, `FOOTPRINT_EDITOR_CONTROL::RenameFootprint`): it loads the old file, applies `footprint.rename(new)`, deletes the old file, and then saves the new file atomically with the old permission mode. The delete comes first, so a case-only rename works on a case-insensitive file system, where both names are one file. Other bytes are preserved. The table of contents follows at once.
 
 - A missing old file raises `KeyError`. A different file that already has the new name raises `FileExistsError`. An old file that does not read as a footprint raises its parse error. In these cases nothing changes.
 - If the write fails after the delete, `FootprintRenameError` (a `FootprintLibraryError` and an `OSError`) carries the renamed bytes in `content` and the target in `path`, with the cause chained. Nothing is lost silently.

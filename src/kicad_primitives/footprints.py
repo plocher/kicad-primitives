@@ -232,6 +232,29 @@ class Footprint:
         """Delete one unambiguous attribute and its leading separator."""
         self._accept(_footprint_parse.delete_attribute(self._source, name))
 
+    def rename(self, new_name: str) -> None:
+        """Rename this footprint in memory, as KiCad's editor does; write nothing.
+
+        The internal name becomes *new_name*, and a Value equal to the old
+        name follows it. A footprint's name is its file stem, so the model
+        binds to ``<directory>/<new_name>.kicad_mod``, and the edit mark is
+        set. The old file is not touched; :meth:`save` writes the new file
+        (KiCad: the name changes now, the file follows at save). A rename
+        to the current name is a no-op.
+
+        Raises:
+            ValueError: *new_name* is not a valid footprint name.
+        """
+        name = _require_name(new_name)
+        if name == self.name:
+            return
+        old = self.name
+        pending = _footprint_parse.renamed_source(self._source, old, name)
+        self._source = _footprint_parse.read_source(pending.encode("utf-8"))
+        self._path = self._path.with_name(f"{name}{_SUFFIX}")
+        self._fingerprint = None
+        self._modified = True
+
     def validate(self, destination: str | PathLike[str] | None = None) -> None:
         """Check that the content can be written; run no KiCad.
 
@@ -314,16 +337,8 @@ class Footprint:
         self._modified = False
 
     def _apply_rename(self, destination: Path, old_name: str, new_name: str) -> None:
-        """Level-1 seam: KiCad's in-memory rename of an open footprint.
-
-        Rewrite the internal name and a Value equal to *old_name*, bind to
-        *destination*, and set the edit mark. Nothing is written.
-        """
-        pending = _footprint_parse.renamed_source(self._source, old_name, new_name)
-        self._source = _footprint_parse.read_source(pending.encode("utf-8"))
-        self._path = destination
-        self._fingerprint = None
-        self._modified = True
+        """Interim level-1 seam; the next commit (#92) uses :meth:`rename`."""
+        self.rename(new_name)
 
 
 def _check_destination(target: Path) -> None:
@@ -501,15 +516,13 @@ class FootprintLibrary:
             destination.exists() and os.path.samefile(source, destination)
         ):
             raise FileExistsError(f"Footprint already exists: {destination}")
-        mode = stat.S_IMODE(source.stat().st_mode)
-        parsed = _footprint_parse.read_source(source.read_bytes())
-        content = _footprint_parse.renamed_source(parsed, old_name, new_name).encode(
-            "utf-8"
-        )
+        footprint = Footprint.load(source)  # parse errors refuse before any change
+        footprint.rename(new_name)
+        content = footprint.to_bytes()
         source.unlink()
         self._forget(old_name)
         try:
-            _symbol_persist.save_new_source(destination, content, mode=mode)
+            footprint.save()
         except OSError as exc:
             raise FootprintRenameError(
                 f"Renamed footprint was not written; old file is deleted: {destination}",
