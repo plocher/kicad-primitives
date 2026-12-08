@@ -49,7 +49,7 @@ def capture_pending(project: Project, *, operation: str) -> PendingHierarchy:
     content = {document.path: document.to_bytes() for document in documents}
     snapshot = ProjectSnapshot(
         project.project_file,
-        hashlib.sha256(project._project_baseline).hexdigest(),
+        hashlib.sha256(project._file._raw).hexdigest(),
         tuple(
             SnapshotDocument(
                 document.path,
@@ -77,7 +77,7 @@ def staged_hierarchy(
     """
     with TemporaryDirectory(prefix=prefix) as temporary:
         stage = Path(temporary)
-        (stage / project.project_file.name).write_bytes(project._project_baseline)
+        (stage / project.project_file.name).write_bytes(project._file._raw)
         for name, raw in (extra or {}).items():
             (stage / name).write_bytes(raw)
         for path, raw in content.items():

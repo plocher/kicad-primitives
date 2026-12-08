@@ -21,8 +21,8 @@ from . import (
 from .projects import (
     InvalidProjectError,
     Project,
+    ProjectFile,
     _companion,
-    _read_text_variables,
 )
 from .schematics import (
     SchematicConflictError,
@@ -177,7 +177,7 @@ def save_as(
         )
     captured = {
         project.project_file: _project_files.read(
-            project.directory, project.project_file, baseline=project._project_baseline
+            project.directory, project.project_file, baseline=project._file._raw
         )
     }
     frozen = {document.path: document.to_bytes() for document in documents}
@@ -211,7 +211,7 @@ def save_as(
     }
     targets[project.project_file] = destination / f"{name}.kicad_pro"
     outputs[targets[project.project_file]] = _project_metadata(
-        project._project_baseline, project=project, name=name, root_uuid=root_uuid
+        project._file._raw, project=project, name=name, root_uuid=root_uuid
     )
     if project.pcb_file is not None:
         assert project._pcb_baseline is not None
@@ -250,7 +250,7 @@ def save_as(
                 new.unit,
             ):
                 raise InvalidProjectError("Relocation changed a live placed identity")
-    new_variables = _read_text_variables(
+    new_file = ProjectFile._from_bytes(
         targets[project.project_file], outputs[targets[project.project_file]]
     )
     destination.mkdir(mode=0o700)
@@ -272,7 +272,7 @@ def save_as(
             )
         _destination_outputs(outputs, installed)
         Project.open(destination / f"{name}.kicad_pro").schematic()
-        old_project, old_pcb = project.project_file, project.pcb_file
+        old_pcb = project.pcb_file
         for document in documents:
             source = document.path
             updated = projections[source]
@@ -284,9 +284,7 @@ def save_as(
                 for field in ("path", "attributes", "value", "footprint"):
                     object.__setattr__(old, field, getattr(new, field))
         project._directory = destination
-        project._project_file = targets[old_project]
-        project._project_baseline = outputs[project.project_file]
-        project._text_variables = new_variables
+        project._file = new_file
         project._schematic_file = (
             destination / f"{name}.kicad_sch" if documents else None
         )

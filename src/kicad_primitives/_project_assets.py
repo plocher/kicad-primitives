@@ -13,6 +13,7 @@ from lossless_sexpr import ListNode, TextEdit, apply_edits, parse, quote
 from . import _erc_context, _project_files, _project_json, _symbol_parse, tables
 from .projects import InvalidProjectError, Project
 from .schematics import SchematicConflictError, SheetFile
+from .settings import find_config_dir
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,7 @@ def collect(
     targets: dict[Path, Path],
 ) -> tuple[_Directory, ...]:
     """Preserve only understood local dependencies, or reject before publication."""
-    home = tables._detect_config_home(None)
+    home = find_config_dir()
     variables: dict[str, str] | None = None
     directories: list[_Directory] = []
     active: set[Path] = set()
@@ -97,7 +98,7 @@ def collect(
         nonlocal variables
         if variables is None:
             for key in project.text_variables:
-                _project_json.get(project._project_baseline, ("text_variables", key))
+                _project_json.get(project._file._raw, ("text_variables", key))
             variables = _erc_context._variables(project, home)
         return variables, dict(variables, KIPRJMOD=str(destination))
 
@@ -294,7 +295,7 @@ def collect(
         ("pcbnew", ("page_layout_descr_file",)),
         ("schematic", ("ngspice", "workbook_filename")),
     ):
-        value = _project_json.get(project._project_baseline, (block, *keys))
+        value = _project_json.get(project._file._raw, (block, *keys))
         if value is None or value == "":
             continue
         if not isinstance(value, str):

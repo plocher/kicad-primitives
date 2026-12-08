@@ -9,9 +9,7 @@ localized add/remove/rename of leaf nicknames.
 from __future__ import annotations
 
 import fnmatch
-import json
 import os
-import platform
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -23,6 +21,8 @@ from typing import Literal
 from lossless_sexpr import ListNode, SourceSpan, TextEdit, apply_edits, parse, quote
 
 from . import _symbol_persist
+from .projects import InvalidProjectError, ProjectFile
+from .settings import InvalidSettingsError, Settings, find_config_dir
 
 __all__ = [
     "AmbiguousLibraryError",
@@ -119,6 +119,7 @@ class LibraryTable:
         scope: LibraryScope | None,
         *,
         read: tuple[_symbol_persist.Fingerprint, bytes, int] | None = None,
+        empty: bool = False,
     ) -> None:
         self._context = context
         self._path = path
@@ -130,7 +131,7 @@ class LibraryTable:
         raw: bytes | None = None
         if read is not None:
             self._fingerprint, raw, self._mode = read
-        elif path.exists():
+        elif not empty and path.exists():
             self._mode = path.stat().st_mode & 0o7777
             self._fingerprint, raw = _symbol_persist.Fingerprint.read(path)
         self._modified = False
@@ -177,6 +178,24 @@ class LibraryTable:
             None,
             read=(fingerprint, raw, info.st_mode & 0o7777),
         )
+
+    @classmethod
+    def empty(
+        cls, path: str | PathLike[str], library_type: LibraryType
+    ) -> LibraryTable:
+        """Make an empty table model for *path* without reading or writing the disk.
+
+        *library_type* is ``"symbol"`` or ``"footprint"``. The table has no
+        entries and no :attr:`scope`, like a table from :meth:`load`. Use it
+        when the file does not exist, for example a project with no
+        ``sym-lib-table``. :meth:`save` creates the file.
+
+        Raises:
+            ValueError: *library_type* is not ``"symbol"`` or ``"footprint"``.
+        """
+        _require_library_type(library_type)
+        location = Path(path).expanduser().absolute()
+        return cls(None, location, library_type, None, empty=True)
 
     def _accept_source(self, source: str, *, removed: TableEntry | None = None) -> None:
         records = _records_from_source(
@@ -505,9 +524,8 @@ class LibraryTables:
     ) -> LibraryTables:
         """Open tables for an optional project against a KiCad config home.
 
-        *config_home* may be explicit. Otherwise ``KICAD_CONFIG_HOME`` wins,
-        then the first platform candidate that already holds a table file,
-        then the preferred versioned default path even when empty.
+        *config_home* may be explicit. Otherwise
+        :func:`kicad_primitives.settings.find_config_dir` chooses it.
 
         *project_directory* adds project-scope tables, ``KIPRJMOD``, and
         ``.kicad_pro`` ``text_variables`` overrides. Library resolution works
@@ -517,7 +535,11 @@ class LibraryTables:
         resolution uses *base_directory*, or captures process CWD at open.
         The base is never the containing table's directory.
         """
-        home = _detect_config_home(None if config_home is None else Path(config_home))
+        home = (
+            find_config_dir()
+            if config_home is None
+            else Path(config_home).expanduser().resolve()
+        )
         project = (
             None
             if project_directory is None
@@ -786,44 +808,6 @@ def _table_path_for_scope(
     return (project_directory / name).absolute()
 
 
-def _detect_config_home(config_home: Path | None) -> Path:
-    if config_home is not None:
-        return config_home.expanduser().resolve()
-
-    env_home = os.environ.get("KICAD_CONFIG_HOME")
-    if env_home:
-        return Path(env_home).expanduser().resolve()
-
-    for candidate in _config_home_candidates():
-        if (candidate / "sym-lib-table").is_file() or (
-            candidate / "fp-lib-table"
-        ).is_file():
-            return candidate.resolve()
-    return _config_home_candidates()[0].resolve()
-
-
-def _config_home_candidates() -> list[Path]:
-    home = Path.home()
-    system = platform.system()
-    versioned = ("10.0", "9.0", "8.0")
-    candidates: list[Path] = []
-    if system == "Darwin":
-        base = home / "Library" / "Preferences" / "kicad"
-        candidates.extend(base / version for version in versioned)
-        candidates.append(base)
-    elif system == "Windows":
-        appdata = os.environ.get("APPDATA")
-        if appdata:
-            base = Path(appdata) / "kicad"
-            candidates.extend(base / version for version in versioned)
-            candidates.append(base)
-    else:
-        base = home / ".config" / "kicad"
-        candidates.extend(base / version for version in versioned)
-        candidates.append(base)
-    return candidates
-
-
 def _build_path_variables(
     *,
     config_home: Path,
@@ -857,42 +841,25 @@ def _build_path_variables(
 
 
 def _load_global_path_variables(*, config_home: Path) -> dict[str, str]:
+    """Path variables of ``kicad_common.json``; a bad or missing file gives none."""
     common_json_path = config_home / "kicad_common.json"
     if not common_json_path.is_file():
         return {}
     try:
-        data = json.loads(common_json_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        return dict(Settings.load(common_json_path).path_variables)
+    except (OSError, InvalidSettingsError):
         return {}
-    environment_block = data.get("environment", {})
-    if not isinstance(environment_block, dict):
-        return {}
-    vars_block = environment_block.get("vars", {})
-    if not isinstance(vars_block, dict):
-        return {}
-    return {
-        str(key): str(value)
-        for key, value in vars_block.items()
-        if isinstance(key, str) and isinstance(value, str)
-    }
 
 
 def _load_project_path_overrides(*, project_directory: Path | None) -> dict[str, str]:
+    """Project ``text_variables``; a bad or missing project file gives none."""
     project_file_path = _project_file_path(project_directory)
     if project_file_path is None:
         return {}
     try:
-        data = json.loads(project_file_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        return dict(ProjectFile.load(project_file_path).text_variables)
+    except (OSError, InvalidProjectError):
         return {}
-    text_variables = data.get("text_variables", {})
-    if not isinstance(text_variables, dict):
-        return {}
-    return {
-        str(key): str(value)
-        for key, value in text_variables.items()
-        if isinstance(key, str) and isinstance(value, str)
-    }
 
 
 def _project_file_path(project_directory: Path | None) -> Path | None:

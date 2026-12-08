@@ -212,6 +212,17 @@ class ParsedLibrary:
         return matches[0]
 
 
+def new_library_source(*, generator_version: str) -> bytes:
+    """Minimal KiCad 10 symbol library: the write format and no symbols."""
+    return (
+        "(kicad_symbol_lib\n"
+        f"\t(version {WRITE_VERSION})\n"
+        '\t(generator "kicad_primitives")\n'
+        f"\t(generator_version {quote(generator_version)})\n"
+        ")\n"
+    ).encode()
+
+
 def read_source(raw: bytes) -> ParsedLibrary:
     try:
         document = parse(raw.decode("utf-8"))

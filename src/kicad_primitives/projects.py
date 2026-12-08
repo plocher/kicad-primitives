@@ -2,11 +2,13 @@
 
 Schematic *content* is read through :meth:`Project.schematic`, which returns
 the whole :class:`~kicad_primitives.schematics.Schematic` (ADR 0002 ownership,
-ADR 0011). PCB document models remain later work.
+ADR 0011). PCB document models remain later work. :class:`ProjectFile` is the
+level-0 model of one ``.kicad_pro`` file (ADR 0010 D3).
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from collections.abc import Mapping
@@ -29,6 +31,7 @@ __all__ = [
     "OnClose",
     "Project",
     "ProjectBackupError",
+    "ProjectFile",
     "ProjectLifecycleError",
     "ProjectSnapshot",
     "ProjectUnsavedError",
@@ -63,34 +66,99 @@ class ProjectUnsavedError(ProjectLifecycleError):
         self.unsaved = unsaved
 
 
+class ProjectFile:
+    """One ``.kicad_pro`` file: top-level sheets, text variables, and JSON data.
+
+    A level-0 model (ADR 0010 D3). Make one with :meth:`load` or
+    :meth:`empty`. It knows nothing about the sheet files, so it does not
+    apply the ``<name>.kicad_sch`` rule; :class:`Project` does. The model is
+    read-only in this release: it has no edit and no save.
+    """
+
+    def __init__(self, path: Path, raw: bytes, data: dict[str, object]) -> None:
+        self._path = path
+        self._raw = raw
+        self._data = data
+        self._top_level_sheets = _top_level_sheets(data)
+        self._text_variables = _coerce_text_variables(data.get("text_variables"))
+
+    @classmethod
+    def load(cls, path: str | PathLike[str]) -> ProjectFile:
+        """Load one ``.kicad_pro`` file into a new, independent model.
+
+        Every call reads the file again and returns a new object (ADR 0010).
+        The sheet files that it names need not exist.
+
+        Raises:
+            FileNotFoundError: the file does not exist.
+            InvalidProjectError: the file is not UTF-8 JSON with an object at
+                the root, or ``schematic.top_level_sheets`` is not a list of
+                rows that each have a non-empty ``filename``.
+        """
+        location = Path(path).expanduser().absolute()
+        return cls._from_bytes(location, location.read_bytes())
+
+    @classmethod
+    def _from_bytes(cls, path: Path, raw: bytes) -> ProjectFile:
+        """Parse *raw* as the content of *path*; the one ``.kicad_pro`` reader."""
+        return cls(path, raw, _read_project_json(path, raw))
+
+    @classmethod
+    def empty(cls, path: str | PathLike[str]) -> ProjectFile:
+        """Make an empty model for *path* without reading or writing the disk.
+
+        It has no top-level sheets, no text variables, and empty data.
+        """
+        return cls(Path(path).expanduser().absolute(), b"{}\n", {})
+
+    @property
+    def path(self) -> Path:
+        """The file this model was loaded from, or is for."""
+        return self._path
+
+    @property
+    def data(self) -> dict[str, object]:
+        """A deep copy of the whole JSON object; changes to it change nothing."""
+        return copy.deepcopy(self._data)
+
+    @property
+    def top_level_sheets(self) -> tuple[str, ...]:
+        """``schematic.top_level_sheets`` file names in file order; empty when absent.
+
+        Each name is relative to the project directory, as KiCad writes it.
+        """
+        return self._top_level_sheets
+
+    @property
+    def text_variables(self) -> Mapping[str, str]:
+        """Read-only ``text_variables`` map; only string pairs are kept."""
+        return self._text_variables
+
+
 class Project:
     """Design context for one KiCad project directory and its root documents."""
 
     def __init__(
         self,
         directory: Path,
-        project_file: Path,
+        project_file: ProjectFile,
         root_files: tuple[Path, ...],
         pcb_file: Path | None,
-        text_variables: Mapping[str, str],
-        project_baseline: bytes,
         on_close: OnClose = "save",
     ) -> None:
         self._on_close: OnClose = on_close
         self._directory = directory
-        self._project_file = project_file
+        self._file = project_file
         self._root_files = root_files
         self._schematic_file: Path | None = root_files[0] if root_files else None
         self._pcb_file = pcb_file
-        self._text_variables = text_variables
         self._schematic: Schematic | None = None
-        self._project_baseline = project_baseline
         self._pcb_baseline = None if pcb_file is None else pcb_file.read_bytes()
         self._closed = False
 
     def _check_open(self) -> None:
         if self._closed:
-            raise ProjectLifecycleError(f"Project is closed: {self._project_file}")
+            raise ProjectLifecycleError(f"Project is closed: {self.project_file}")
 
     @property
     def is_closed(self) -> bool:
@@ -194,23 +262,12 @@ class Project:
         else:
             raise InvalidProjectError(f"Path does not exist: {location}")
         directory = directory.resolve()
-        project_file = _find_project_file(directory)
-        name = project_file.stem
-        baseline = project_file.read_bytes()
-        payload = _read_project_json(project_file, baseline)
-        variables = _coerce_text_variables(payload.get("text_variables"))
-        root_files = _root_files(directory, name, payload)
+        project_file = ProjectFile.load(_find_project_file(directory))
+        name = project_file.path.stem
+        root_files = _root_files(directory, name, project_file.top_level_sheets)
         pcb = directory / f"{name}.kicad_pcb"
         pcb_file = pcb if pcb.is_file() else None
-        return cls(
-            directory,
-            project_file,
-            root_files,
-            pcb_file,
-            variables,
-            baseline,
-            on_close,
-        )
+        return cls(directory, project_file, root_files, pcb_file, on_close)
 
     def save(self) -> None:
         """Save every changed document the project owns, without closing.
@@ -379,7 +436,7 @@ class Project:
     @property
     def project_file(self) -> Path:
         """Absolute path of the opened ``.kicad_pro`` file."""
-        return self._project_file
+        return self._file.path
 
     @property
     def schematic_file(self) -> Path | None:
@@ -399,20 +456,20 @@ class Project:
     @property
     def base_name(self) -> str:
         """Stem of the project file (KiCad's usual shared basename)."""
-        return self._project_file.stem
+        return self._file.path.stem
 
     @property
     def text_variables(self) -> Mapping[str, str]:
         """Read-only ``text_variables`` map from the project file."""
-        return self._text_variables
+        return self._file.text_variables
 
     @property
     def lock_file(self) -> Path:
         """Native Project Manager lock path: ``~<full-project-filename>.lck``."""
-        return _native_lock_path(self._project_file)
+        return _native_lock_path(self.project_file)
 
     def _lock_candidates(self) -> tuple[Path, ...]:
-        sources = [self._project_file, *self._root_files]
+        sources = [self.project_file, *self._root_files]
         if self._pcb_file is not None:
             sources.append(self._pcb_file)
         sources.extend(document.path for document in self._sheet_files())
@@ -449,7 +506,7 @@ class Project:
         if self._schematic is None:
             if self._schematic_file is None:
                 raise InvalidProjectError(
-                    f"No root schematic file found for project {self._project_file}"
+                    f"No root schematic file found for project {self.project_file}"
                 )
             from .schematics import Schematic
 
@@ -510,23 +567,27 @@ def _read_project_json(project_file: Path, raw: bytes) -> dict[str, object]:
     return payload
 
 
-def _root_files(
-    directory: Path, name: str, payload: Mapping[str, object]
-) -> tuple[Path, ...]:
-    """Root sheet files from ``top_level_sheets``, else ``<name>.kicad_sch``."""
+def _top_level_sheets(payload: Mapping[str, object]) -> tuple[str, ...]:
+    """File names of ``schematic.top_level_sheets``; empty when absent or ``[]``."""
     schematic = payload.get("schematic")
     rows = schematic.get("top_level_sheets") if isinstance(schematic, dict) else None
     if rows is None or rows == []:
-        filenames = [f"{name}.kicad_sch"]
-    elif isinstance(rows, list) and all(
+        return ()
+    if isinstance(rows, list) and all(
         isinstance(row, dict)
         and isinstance(row.get("filename"), str)
         and row["filename"]
         for row in rows
     ):
-        filenames = [row["filename"] for row in rows]
-    else:
-        raise InvalidProjectError("Invalid schematic.top_level_sheets in project file")
+        return tuple(row["filename"] for row in rows)
+    raise InvalidProjectError("Invalid schematic.top_level_sheets in project file")
+
+
+def _root_files(
+    directory: Path, name: str, top_level_sheets: tuple[str, ...]
+) -> tuple[Path, ...]:
+    """Root sheet files from ``top_level_sheets``, else ``<name>.kicad_sch``."""
+    filenames = top_level_sheets or (f"{name}.kicad_sch",)
     roots: list[Path] = []
     for filename in filenames:
         path = Path(os.path.normpath(directory / filename))
@@ -535,11 +596,6 @@ def _root_files(
         if path not in roots:
             roots.append(path)
     return tuple(roots)
-
-
-def _read_text_variables(project_file: Path, raw: bytes) -> Mapping[str, str]:
-    payload = _read_project_json(project_file, raw)
-    return _coerce_text_variables(payload.get("text_variables"))
 
 
 def _coerce_text_variables(raw: object) -> Mapping[str, str]:

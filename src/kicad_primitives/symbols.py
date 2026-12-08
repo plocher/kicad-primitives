@@ -8,7 +8,7 @@ import tempfile
 from os import PathLike
 from pathlib import Path
 
-from . import _symbol_parse, _symbol_persist
+from . import __version__, _symbol_parse, _symbol_persist
 from ._kicad_cli import KicadCliNotFoundError, resolve_kicad_cli
 from ._symbol_live import (
     StaleSymbolError,
@@ -59,11 +59,19 @@ class SymbolLibrary:
     """One source library with stable editable symbols and explicit persistence."""
 
     def __init__(
-        self, path: Path, raw: bytes, info: os.stat_result | None = None
+        self,
+        path: Path,
+        raw: bytes,
+        info: os.stat_result | None = None,
+        *,
+        on_disk: bool = True,
     ) -> None:
         self._path = path
         self._source = _symbol_parse.read_source(raw)
-        self._fingerprint = _symbol_persist.Fingerprint.of(raw, info)
+        # None: no file was read; changed_on_disk() reports a file that appears.
+        self._fingerprint: _symbol_persist.Fingerprint | None = (
+            _symbol_persist.Fingerprint.of(raw, info) if on_disk else None
+        )
         self._mode = 0o644 if info is None else info.st_mode & 0o7777
         self._modified = False
         self._symbols = tuple(Symbol(self, data) for data in self._source.symbols)
@@ -166,6 +174,21 @@ class SymbolLibrary:
         location = Path(path).expanduser().absolute()
         info = location.stat()  # Before the read, so the stamp is never newer.
         return cls(location, location.read_bytes(), info)
+
+    @classmethod
+    def empty(cls, path: str | PathLike[str]) -> SymbolLibrary:
+        """Make an empty library model for *path* without reading or writing the disk.
+
+        The library has no symbols and the write format. :meth:`save` creates
+        the file. Until then, :meth:`changed_on_disk` is true only when a file
+        appears at *path*.
+        """
+        location = Path(path).expanduser().absolute()
+        return cls(
+            location,
+            _symbol_parse.new_library_source(generator_version=__version__),
+            on_disk=False,
+        )
 
     @property
     def version(self) -> int:

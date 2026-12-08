@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -11,6 +10,7 @@ from lossless_sexpr import AtomNode, ListNode, ParseError, parse, quote
 
 from . import tables
 from ._erc_types import ErcContextError
+from .settings import InvalidSettingsError, Settings, find_config_dir
 
 if TYPE_CHECKING:
     from .projects import Project
@@ -21,13 +21,11 @@ def _variables(project: Project, home: Path) -> dict[str, str]:
     variables: dict[str, str] = {}
     if common.exists():
         try:
-            payload = json.loads(common.read_bytes())
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            payload = Settings.load(common).data
+        except (OSError, InvalidSettingsError) as exc:
             raise ErcContextError(
                 f"Cannot capture KiCad path variables: {common}"
             ) from exc
-        if not isinstance(payload, dict):
-            raise ErcContextError("KiCad configuration must be a JSON object")
         environment = payload.get("environment", {})
         if not isinstance(environment, dict):
             raise ErcContextError("Invalid KiCad environment configuration")
@@ -158,7 +156,7 @@ def _snapshot_kind(
 
 def library_table_snapshot(project: Project) -> tuple[Path, bytes, bytes]:
     """Flatten native effective leaves while preserving raw metadata and context."""
-    home = tables._detect_config_home(None)
+    home = find_config_dir()
     variables = _variables(project, home)
     return (
         home,

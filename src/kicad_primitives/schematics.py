@@ -14,6 +14,7 @@ from os import PathLike
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
+from uuid import uuid4
 
 from lossless_sexpr import AtomNode, Document, ListNode, ParseError, parse, quote
 
@@ -377,6 +378,36 @@ class SheetFile:
         :meth:`kicad_primitives.projects.Project.schematic` instead.
         """
         return _read_sheet_file(Path(path).expanduser().absolute())
+
+    @classmethod
+    def empty(cls, path: str | PathLike[str]) -> SheetFile:
+        """Make an empty sheet-file model for *path* without reading or writing the disk.
+
+        The content is what KiCad writes for a new schematic: the write
+        format, a new root UUID, A4 paper, no items, and one sheet instance
+        with page 1. :meth:`save` creates the file. Until then,
+        :meth:`changed_on_disk` is true only when a file appears at *path*.
+        """
+        from . import __version__
+
+        location = Path(path).expanduser().absolute()
+        source = (
+            "(kicad_sch\n"
+            f"\t(version {_WRITE_VERSION})\n"
+            '\t(generator "kicad_primitives")\n'
+            f"\t(generator_version {quote(__version__)})\n"
+            f"\t(uuid {quote(str(uuid4()))})\n"
+            '\t(paper "A4")\n'
+            "\t(lib_symbols)\n"
+            "\t(sheet_instances\n"
+            '\t\t(path "/"\n'
+            '\t\t\t(page "1")\n'
+            "\t\t)\n"
+            "\t)\n"
+            "\t(embedded_fonts no)\n"
+            ")\n"
+        )
+        return _sheet_file_from_document(location, parse(source))
 
     def _check_open(self) -> None:
         # A project-held sheet file follows its Project's lifecycle (until #93).
