@@ -18,7 +18,7 @@ The package remains pre-alpha (`0.0.0` informational).
 - **Supported:** `KiCad.begin(settings, symbol_table, footprint_table, *, environment=None, base_directory=None)`; `KiCad.load(config_home=None, version=None, *, kicad_cli=None, use_cache=True)`; `settings`, `config_dir`, `path_variables`, `base_directory`, `symbol_table`, `footprint_table`, `symbol_tables`, `footprint_tables`, `symbol_libraries`, `footprint_libraries`.
 - **Supported, collections:** `nicknames`, `entries`, `entry(nickname)`, `nickname in coll`, `coll[nickname]`, `coll.load(path)`, `coll.nickname_of(library)`, `coll.loaded`; `footprint_libraries.is_modified`.
 - **Supported, `LoadedFootprintLibrary`:** `LoadedFootprintLibrary.load(path)`; `contents`, `path`, `name`, `footprint(name)`, `footprints`, `is_modified`, `rename(old, new)`, `save(name)`, `delete(name)`.
-- **Supported, tables and registration:** `root.scope_of(table)`; `coll.add(library, nickname=None, *, table=None)` ([Register a library](#register-a-library)). A level-0 table carries no membership; the root keeps it.
+- **Supported, tables and registration:** `root.scope_of(table)`; `coll.add(library, nickname=None, *, table)` ([Register a library](#register-a-library)). A level-0 table carries no membership; the root keeps it.
 - **Later work:** project tables over global tables, `root.add(project)`, and `root.load_project(ref)` (#93).
 
 ## Begin and load
@@ -72,7 +72,7 @@ part = device.symbol("R")              # parts by name, as before
 
 extra = symbols.load("/path/to/Extra.kicad_sym")   # by path
 assert symbols.nickname_of(extra) is None          # not in a table
-symbols.add(extra)                                  # pending row in the global table; nickname "Extra"
+symbols.add(extra, table=root.symbol_table)        # pending row; nickname "Extra"
 assert symbols.nickname_of(extra) == "Extra"
 root.symbol_table.save()                            # writes the table file
 ```
@@ -87,12 +87,12 @@ root.symbol_table.save()                            # writes the table file
 ### Register a library
 
 ```python
-entry = root.symbol_libraries.add(library)                 # global table, nickname = file stem
+entry = root.symbol_libraries.add(library, table=root.symbol_table)   # nickname = file stem
 entry = root.footprint_libraries.add(fp_lib, "Mine", table=root.footprint_table)
 print(root.scope_of(root.symbol_table))                    # "global"
 ```
 
-`coll.add(library, nickname=None, *, table=None)` registers a library on a table of this root, in memory. `table` defaults to the root's global table of that kind; any table in `root.symbol_tables` or `root.footprint_tables` may be named. The nickname defaults to the library's name, as KiCad does: the `.kicad_sym` file stem or the `.pretty` directory name without its suffix. The URI takes the form that fits the table's scope (`path_to_uri`): `${KIPRJMOD}/…` for a library under the project directory of a project table (#93); else the longest matching absolute path variable; else the absolute path. The library joins the collection if it has not. The table file changes only on its `save()`. A library of the wrong kind raises `TypeError`; a table not in this root, or of the other kind, and a duplicate nickname raise `ValueError`. `root.scope_of(table)` is `"global"` or `"project"` for a table in this root, else `None`.
+`coll.add(library, nickname=None, *, table)` registers a library on a table of this root, in memory. `table` is required: the target is always explicit (owner lock on #78; ADR 0010 D4). It is any table of that kind in `root.symbol_tables` or `root.footprint_tables`. The nickname defaults to the library's name, as KiCad does: the `.kicad_sym` file stem or the `.pretty` directory name without its suffix. The URI takes the form that fits the table's scope (`path_to_uri`): `${KIPRJMOD}/…` for a library under the project directory of a project table (#93); else the longest matching absolute path variable; else the absolute path. The library joins the collection if it has not. The table file changes only on its `save()`. A library of the wrong kind raises `TypeError`; a table not in this root, or of the other kind, and a duplicate nickname raise `ValueError`. `root.scope_of(table)` is `"global"` or `"project"` for a table in this root, else `None`.
 
 ### Symbol libraries
 

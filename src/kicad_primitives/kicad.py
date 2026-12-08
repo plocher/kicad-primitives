@@ -487,13 +487,14 @@ class _Libraries(Generic[L]):
         library: L,
         nickname: str | None = None,
         *,
-        table: LibraryTable | None = None,
+        table: LibraryTable,
     ) -> TableEntry:
-        """Register *library* on a table of this root, in memory (ADR 0010 D4).
+        """Register *library* on *table*, a table of this root, in memory.
 
-        *table* defaults to the root's global table of this kind; any table
-        joined to this root (``root.symbol_tables`` or
-        ``root.footprint_tables``) may be named. *nickname* defaults to the
+        *table* is required: the target is always explicit (owner lock on
+        #78; ADR 0010 D4 "on an explicit table"). It is any table of this
+        kind in this root (``root.symbol_tables`` or
+        ``root.footprint_tables``). *nickname* defaults to the
         library's name, as KiCad does: the ``.kicad_sym`` file stem or the
         ``.pretty`` directory name without its suffix. The URI takes the form
         that fits the table's scope (:func:`~kicad_primitives.tables.path_to_uri`):
@@ -508,11 +509,7 @@ class _Libraries(Generic[L]):
                 the nickname is empty or already in the table.
         """
         location, name = self._location_and_name(library)
-        target = (
-            self._tables.primary(self._library_type, "global")
-            if table is None
-            else table
-        )
+        target = table
         scope = self._tables.scope_of(target)
         if scope is None or target.library_type != self._library_type:
             raise ValueError(
