@@ -14,10 +14,12 @@ import shutil
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from kicad_primitives.footprints import (
     Footprint,
     FootprintLibrary,
+    FootprintRenameError,
     FootprintSummary,
     InvalidFootprintError,
     Pad,
@@ -200,7 +202,6 @@ class FootprintLoadTests(FootprintCase):
             "create",
             "copy",
             "copy_from",
-            "rename",
         ):
             with self.subTest(name=name):
                 self.assertFalse(hasattr(self.library, name))
@@ -334,27 +335,97 @@ class LevelZeroSequenceTests(FootprintCase):
         with self.assertRaises(FileExistsError):
             self.load("R_0603").save_as(self.path / "Legacy.kicad_mod")
 
-    def test_rename_is_load_save_as_and_delete(self) -> None:
+    def test_rename_save_as_and_delete_is_still_a_valid_sequence(self) -> None:
         footprint = self.load("R_0603")
         footprint.set_attribute("Note", "pending")
-        pending = footprint.to_bytes()
         footprint.save_as(self.path / "R_0603_New.kicad_mod")
         self.library.delete("R_0603")
-        self.library.refresh()
+        self.assertIn(b'"Note" "pending"', self.read("R_0603_New"))
         self.assertFalse((self.path / "R_0603.kicad_mod").exists())
-        # KiCad's rename: the internal name and a matching Value follow.
+
+
+class RenameTests(FootprintCase):
+    """Level-0 rename follows KiCad for a footprint that is not open (#100)."""
+
+    def test_rename_rewrites_name_and_matching_value_and_replaces_the_file(
+        self,
+    ) -> None:
+        original = self.read("R_0603")
+        self.path.joinpath("R_0603.kicad_mod").chmod(0o640)
+        self.library.rename("R_0603", "R_0603_New")
+        self.assertFalse((self.path / "R_0603.kicad_mod").exists())
         self.assertEqual(
             self.read("R_0603_New"),
-            pending.replace(b'(footprint "R_0603"', b'(footprint "R_0603_New"').replace(
-                b'(property "Value" "R_0603"', b'(property "Value" "R_0603_New"'
-            ),
+            original.replace(
+                b'(footprint "R_0603"', b'(footprint "R_0603_New"'
+            ).replace(b'(property "Value" "R_0603"', b'(property "Value" "R_0603_New"'),
         )
-        self.assertEqual(footprint.name, "R_0603_New")
-        self.assertEqual(footprint.declared_name, "R_0603_New")
-        self.assertEqual(footprint.attribute("Note").value, "pending")
-        self.assertFalse(footprint.is_modified)
-        self.assertEqual([s.name for s in self.library.summaries][-1], "R_0603_New")
+        self.assertEqual(
+            (self.path / "R_0603_New.kicad_mod").stat().st_mode & 0o777, 0o640
+        )
+        names = [s.name for s in self.library.summaries]
+        self.assertIn("R_0603_New", names)
+        self.assertNotIn("R_0603", names)
+        self.library.rename("Mismatch", "Mismatch_New")  # Value is not the name
+        self.assertEqual(
+            self.library.summary("Mismatch_New").attribute("Value").value,
+            "InternalName",
+        )
+        self.assertFalse(any(p.suffix == ".tmp" for p in self.path.iterdir()))
 
+    def test_case_only_rename_works(self) -> None:
+        self.library.rename("R_0603", "r_0603")
+        self.assertEqual(
+            [p.name for p in self.path.iterdir() if p.stem.lower() == "r_0603"],
+            ["r_0603.kicad_mod"],
+        )
+        self.assertIn(b'(footprint "r_0603"', self.read("r_0603"))
+        self.assertIn("r_0603", [s.name for s in self.library.summaries])
+
+    def test_rename_refusals_change_nothing(self) -> None:
+        before = {p.name: p.read_bytes() for p in self.path.iterdir()}
+        with self.assertRaises(FileExistsError):
+            self.library.rename("Legacy", "Ganged_A1_B12")
+        with self.assertRaises(KeyError):
+            self.library.rename("Missing", "X")
+        with self.assertRaises(ValueError):
+            self.library.rename("R_0603", "../R")
+        with self.assertRaises(InvalidFootprintError):
+            self.library.rename("Broken", "Broken2")
+        self.library.rename("R_0603", "R_0603")  # no-op
+        self.assertEqual({p.name: p.read_bytes() for p in self.path.iterdir()}, before)
+
+    def test_a_failed_write_after_the_delete_carries_the_content(self) -> None:
+        original = self.read("R_0603")
+        with (
+            patch(
+                "kicad_primitives._symbol_persist.os.fsync",
+                side_effect=OSError("disk full"),
+            ),
+            self.assertRaises(FootprintRenameError) as caught,
+        ):
+            self.library.rename("R_0603", "R_0603_New")
+        error = caught.exception
+        self.assertEqual(error.path, self.path / "R_0603_New.kicad_mod")
+        self.assertEqual(
+            error.content,
+            original.replace(
+                b'(footprint "R_0603"', b'(footprint "R_0603_New"'
+            ).replace(b'(property "Value" "R_0603"', b'(property "Value" "R_0603_New"'),
+        )
+        self.assertIsInstance(error.__cause__, OSError)
+
+    def test_rename_touches_no_loaded_model(self) -> None:
+        loaded = self.load("R_0603")
+        loaded.set_attribute("Note", "pending")
+        self.library.rename("R_0603", "R_0603_New")
+        self.assertEqual(loaded.path, self.path / "R_0603.kicad_mod")
+        self.assertEqual(loaded.name, "R_0603")
+        self.assertTrue(loaded.changed_on_disk())
+        self.assertNotIn(b"pending", self.read("R_0603_New"))
+
+
+class SymlinkTests(FootprintCase):
     def test_library_under_a_symlinked_parent_binds_to_the_real_path(self) -> None:
         link = self.root / "via-link"
         link.symlink_to(self.real_root, target_is_directory=True)

@@ -23,6 +23,7 @@ from ._footprint_types import (
     FootprintAttribute,
     FootprintFailure,
     FootprintLibraryError,
+    FootprintRenameError,
     FootprintSummary,
     InvalidFootprintError,
     Pad,
@@ -39,6 +40,7 @@ __all__ = [
     "FootprintFailure",
     "FootprintLibrary",
     "FootprintLibraryError",
+    "FootprintRenameError",
     "FootprintSummary",
     "InvalidFootprintError",
     "Pad",
@@ -355,7 +357,7 @@ def _check_destination(target: Path) -> None:
 
 
 class FootprintLibrary:
-    """One ``.pretty`` directory: the table of contents, its re-read, and delete.
+    """One ``.pretty`` directory: the table of contents, its re-read, delete, and rename.
 
     Level 0 (ADR 0010 D3): the library knows which files the directory holds,
     and nothing about loaded footprints. Load a footprint with
@@ -467,6 +469,54 @@ class FootprintLibrary:
         again.
         """
         self._scan()
+
+    def rename(self, old_name: str, new_name: str) -> None:
+        """Rename one footprint file now, as KiCad does for a footprint not open.
+
+        KiCad's ``FOOTPRINT_EDITOR_CONTROL::RenameFootprint``: read the file,
+        set the internal name to *new_name* and a Value equal to *old_name*
+        to *new_name*, delete the old file, then write the new file
+        atomically with the old permission mode. The delete comes first so
+        that a case-only rename works on a case-insensitive file system,
+        where both names are one file. Other bytes are preserved. It touches
+        no loaded :class:`Footprint` model.
+
+        Raises:
+            KeyError: no file for *old_name*.
+            FileExistsError: a different file already has *new_name*.
+            ValueError: a name is not a valid footprint name.
+            InvalidFootprintError, UnsupportedOperationError: the old file
+                does not read as a footprint; nothing changes.
+            FootprintRenameError: the old file is deleted but the new file
+                could not be written; the error carries the content.
+        """
+        source = self._file(old_name)
+        destination = self._file(new_name)
+        if old_name == new_name:
+            return
+        if not source.is_file():
+            raise KeyError(old_name)
+        occupied = destination.exists() or destination.is_symlink()
+        if occupied and not (
+            destination.exists() and os.path.samefile(source, destination)
+        ):
+            raise FileExistsError(f"Footprint already exists: {destination}")
+        mode = stat.S_IMODE(source.stat().st_mode)
+        parsed = _footprint_parse.read_source(source.read_bytes())
+        content = _footprint_parse.renamed_source(parsed, old_name, new_name).encode(
+            "utf-8"
+        )
+        source.unlink()
+        self._forget(old_name)
+        try:
+            _symbol_persist.save_new_source(destination, content, mode=mode)
+        except OSError as exc:
+            raise FootprintRenameError(
+                f"Renamed footprint was not written; old file is deleted: {destination}",
+                path=destination,
+                content=content,
+            ) from exc
+        self._load(destination)
 
     def delete(self, name: str) -> None:
         """Remove the file ``<name>.kicad_mod`` now, and drop it from the cache.

@@ -4,8 +4,8 @@ Run with --help. Normal unittest discovery does not depend on local installation
 The output directory must not exist; every edit and every KiCad invocation uses a
 disposable copy beneath it. With ``--kicad-cli`` the copy is rendered with
 ``kicad-cli fp export svg`` after the edits, which proves KiCad 10 still loads
-every edited, created, copied, and renamed footprint. Create, copy, and rename
-are the level-0 sequences of ``docs/footprint-libraries.md`` (#100).
+every edited, created, copied, and renamed footprint. Create and copy are the
+level-0 sequences of ``docs/footprint-libraries.md``; rename is level 0 (#100).
 """
 
 import argparse
@@ -114,9 +114,7 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
         copied = f"{target.name}_copy"
         Footprint.load(target.path).save_as(library.path / f"{copied}.kicad_mod")
         renamed = f"{target.name}_renamed"
-        moving = Footprint.load(library.path / f"{copied}.kicad_mod")
-        moving.save_as(library.path / f"{renamed}.kicad_mod")  # rename: save-as
-        library.delete(copied)  # rename: delete the old file
+        library.rename(copied, renamed)
     library.refresh()
     names = {s.name for s in library.summaries}
     assert created in names and (renamed is None or renamed in names), (
