@@ -177,7 +177,8 @@ class PathToUriTests(unittest.TestCase):
         footprints = self.root_model.footprint_libraries
         library = footprints.load(library_path)
         self.assertIsNone(footprints.nickname_of(library))
-        entry = footprints.add(library)
+        global_table = self.root_model.footprint_table
+        entry = footprints.add(library, table=global_table)
         self.assertEqual(
             (entry.nickname, entry.uri),
             ("Resistor_SMD", "${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty"),
@@ -187,9 +188,13 @@ class PathToUriTests(unittest.TestCase):
         self.assertIs(footprints["Resistor_SMD"], library)
         self.assertFalse(self.root_model.footprint_table.path.exists())
         with self.assertRaises(TypeError):
-            self.root_model.symbol_libraries.add(library)  # type: ignore[arg-type]
+            self.root_model.symbol_libraries.add(  # type: ignore[arg-type]
+                library, table=self.root_model.symbol_table
+            )
         with self.assertRaises(ValueError):
-            footprints.add(library)  # duplicate nickname
+            footprints.add(library, table=global_table)  # duplicate nickname
+        with self.assertRaises(TypeError):  # the target table has no default
+            footprints.add(library, "Other")  # type: ignore[call-arg]
         with self.assertRaises(ValueError):
             footprints.add(library, "Other", table=self.root_model.symbol_table)
         with self.assertRaises(ValueError):  # a table not joined to this root

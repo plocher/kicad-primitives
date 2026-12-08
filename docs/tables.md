@@ -15,7 +15,7 @@ This module does not open symbol or footprint content, edit `design_block_lib_ta
 ## Surface (ADR 0006 A)
 
 - **Supported:** `LibraryTable.load(path)` and `LibraryTable.empty(path, library_type)`; `add_entry`, `rename`, `set_uri`, and `delete` on rows; `validate()`, `changed_on_disk()`, bare `save()`, and `save_as()`; `uri_to_path`, `path_to_uri`, and `find_libraries`.
-- **Level 1 (on the root, [kicad.md](kicad.md)):** `root.scope_of(table)`; nested tables in include order (`root.symbol_tables`, `root.footprint_tables`); resolved paths (`coll.entries`, `coll.entry(nickname)`); registration (`coll.add(library, nickname=None, *, table=None)`).
+- **Level 1 (on the root, [kicad.md](kicad.md)):** `root.scope_of(table)`; nested tables in include order (`root.symbol_tables`, `root.footprint_tables`); resolved paths (`coll.entries`, `coll.entry(nickname)`); registration (`coll.add(library, nickname=None, *, table)`).
 - **Defined, explicit failure:** ambiguous direct nicknames on an editing target; duplicate add or rename targets; links, multiply linked files, and files with no write permission bits on save.
 - **Removed (#92):** `LibraryTables` (`open`, `libraries`, `resolve`, `table`, `table_path`, `portable_uri`, `is_modified`, `config_home`); `LibraryTable.scope` and `LibraryTable.add`; `TableEntry.resolved_path` and `TableEntry.included_table` (owner, 2026-12-08: level 0 carries no membership). Use the root ([kicad.md](kicad.md)) and the functions here.
 - **Interim gap until #93:** project tables do not join a root yet, so there is no public project-over-global resolution. Resolve a project table with `LibraryTable.load` and `uri_to_path`.
@@ -49,7 +49,9 @@ found = find_libraries("footprint", ["/path/to/libs", "/other/root"], "SPCoast_*
 registered = {entry.resolved_path for entry in root.footprint_libraries.entries}
 for path in found:
     if path not in registered:
-        root.footprint_libraries.add(root.footprint_libraries.load(path))
+        root.footprint_libraries.add(
+            root.footprint_libraries.load(path), table=root.footprint_table
+        )
 ```
 
 `find_libraries(library_type, roots, pattern="*")` lists candidate `*.kicad_sym` files or `*.pretty` directories under the roots you give. It reads no file, descends every subdirectory except a `.pretty` directory itself, and filters the name without its suffix with a case-sensitive glob. Results are absolute and sorted and may include libraries that are already registered. A root that is not an existing directory raises `NotADirectoryError`. There are no default roots ([ADR 0009](adr/0009-primitives-not-an-executive.md)).

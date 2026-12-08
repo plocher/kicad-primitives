@@ -323,7 +323,7 @@ class SymbolLibrariesTests(RootCase):
             root.symbol_libraries["Parts"],
         )
         self.assertEqual((self.config / "sym-lib-table").read_bytes(), before)
-        root.symbol_libraries.add(library)
+        root.symbol_libraries.add(library, table=root.symbol_table)
         self.assertEqual(root.symbol_libraries.nickname_of(library), "Extra")
         self.assertEqual((self.config / "sym-lib-table").read_bytes(), before)
         with self.assertRaises(ValueError):

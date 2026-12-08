@@ -141,7 +141,7 @@ print(footprint.name, footprint.path)   # R_0603_Mine, .../R_0603_Mine.kicad_mod
 footprint.save()                  # writes R_0603_Mine.kicad_mod; the old file stays
 ```
 
-`footprint.rename(new_name)` is KiCad's rename of an open footprint: the internal name becomes the new name, a Value that equalled the old name follows it, and the edit mark is set. No file changes. A footprint's name is its file stem, so the model binds to `<directory>/<new_name>.kicad_mod` at once, and `save()` writes that file (KiCad: the name changes now, the file follows at save). The old file is not touched; delete it with `library.delete(old)` when wanted, or use `library.rename` below. A rename to the current name is a no-op; an invalid name raises `ValueError`.
+`footprint.rename(new_name)` is KiCad's rename of an open footprint: the internal name becomes the new name, a Value that equalled the old name follows it, and the edit mark is set. No file changes. A footprint's name is its file stem, so the model binds to `<directory>/<new_name>.kicad_mod` at once, and `save()` writes that file (KiCad: the name changes now, the file follows at save). The old file is not touched; delete it with `library.delete(old)` when wanted, or use `library.rename` below. Like any bare `save()`, a later `save()` overwrites a file that already has the new name, and the old file stays until the client deletes it; `FootprintLibrary.rename` and `LoadedFootprintLibrary.rename` handle both (owner, 2026-12-08). A rename to the current name is a no-op; an invalid name raises `ValueError`.
 
 ### Rename a footprint file
 
