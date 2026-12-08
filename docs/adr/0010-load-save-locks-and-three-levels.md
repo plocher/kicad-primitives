@@ -147,6 +147,8 @@ Choose C.
 
 This keeps the three layers that the owner locked on #78 and sharpens their meanings.
 
+ADR 0009's rule that a primitive runs KiCad only when that is its stated purpose applies to level 0; level-1 constructions may call level-0 helpers that run KiCad (owner, 2026-12-08).
+
 ### D3. Level 0: building blocks
 
 1. **Load one file** into a model of that file: the settings, a library table, a library, a sheet file, a project file, and later a board. Each load takes an explicit path. Every load makes a new, independent model.

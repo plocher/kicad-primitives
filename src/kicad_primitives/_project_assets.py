@@ -87,7 +87,7 @@ def collect(
     targets: dict[Path, Path],
 ) -> tuple[_Directory, ...]:
     """Preserve only understood local dependencies, or reject before publication."""
-    home = config_dir(ask_kicad=False)  # save-as runs no KiCad (ADR 0009)
+    home = config_dir()  # level-1 rule: may ask kicad-cli (cached)
     variables: dict[str, str] | None = None
     directories: list[_Directory] = []
     active: set[Path] = set()

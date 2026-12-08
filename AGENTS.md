@@ -55,6 +55,7 @@ Every load makes a new, independent model. No registry, no shared copy, and no c
 `save()` writes the file and checks nothing. It replaces the file whole. The "changed on disk" check, the validity check, and the backup are separate calls.
 Known cost: a bare `save()` can write over a file that changed on disk. "No silent overwrite" holds only when the client uses the check, the lock, or a level-2 function.
 Level 0 is building blocks: one file, one model, one job per call. Level 1 is what KiCad requires: it creates and manages the in-memory model. Level 2 is convenience choices built only from the levels below.
+ADR 0009's rule that a primitive runs KiCad only when that is its stated purpose applies to level 0; level-1 constructions may call level-0 helpers that run KiCad.
 A client at level 1 works in a model. If level-1 capabilities are insufficient or undesirable, it uses level-0 capabilities to access files.
 A model is a design boundary. It carries its own methods. Its surface separates public from private, and stable from experimental.
 Every KiCad file kind has a loader, or a placeholder that raises an explicit not-implemented error (table in ADR 0010 D3).
