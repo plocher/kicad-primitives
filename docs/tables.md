@@ -44,8 +44,8 @@ print(dict(tables.path_variables))
 print(tables.table_path("symbol", "global"))
 ```
 
-When `config_home` is omitted, `kicad_primitives.settings.find_config_dir()`
-chooses it. The order is in [settings.md](settings.md#find-the-configuration-directory).
+When `config_home` is omitted, `kicad_primitives.kicad.config_dir(ask_kicad=False)`
+chooses it, so the call runs no KiCad. The rule is in [settings.md](settings.md#the-configuration-directory-level-1).
 `kicad_common.json` is read through `kicad_primitives.settings.Settings`, and the
 project's `.kicad_pro` through `kicad_primitives.projects.ProjectFile`. A missing
 or invalid file of either kind gives no variables here; it is not an error.

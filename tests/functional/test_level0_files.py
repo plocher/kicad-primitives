@@ -1,4 +1,4 @@
-"""Level-0 files: find the config directory, load settings and project files,
+"""Level-0 files: the config-directory pieces, load settings and project files,
 make empty models, and placeholders for file kinds with no loader (ADR 0010 D3).
 """
 
@@ -8,6 +8,7 @@ import platform
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from kicad_primitives.footprints import Footprint
 from kicad_primitives.placeholders import (
@@ -26,10 +27,16 @@ from kicad_primitives.projects import (
 )
 from kicad_primitives.schematics import SheetFile
 from kicad_primitives.settings import (
+    TARGET_KICAD_VERSION,
     AutoBackup,
     InvalidSettingsError,
+    KicadCliNotFoundError,
+    KicadVersionError,
     Settings,
-    find_config_dir,
+    config_home_hint,
+    default_config_base,
+    installed_kicad_version,
+    versioned_config_dirs,
 )
 from kicad_primitives.symbols import SymbolLibrary
 from kicad_primitives.tables import LibraryTable
@@ -65,35 +72,83 @@ def _restore_environment(test: unittest.TestCase) -> None:
     test.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
 
 
-class FindConfigDirTests(unittest.TestCase):
+def _fake_cli(directory: Path, body: str) -> Path:
+    """Write an executable stand-in for kicad-cli (the explicit override)."""
+    cli = directory / "kicad-cli"
+    cli.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    cli.chmod(0o755)
+    return cli
+
+
+class ConfigDirPieceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         _restore_environment(self)
 
-    def test_kicad_config_home_wins(self) -> None:
-        os.environ["KICAD_CONFIG_HOME"] = str(self.root)
-        self.assertEqual(find_config_dir(), self.root)
+    def test_hint_is_kicad_config_home_or_none(self) -> None:
+        os.environ.pop("KICAD_CONFIG_HOME", None)
+        self.assertIsNone(config_home_hint())
+        os.environ["KICAD_CONFIG_HOME"] = ""
+        self.assertIsNone(config_home_hint())
+        os.environ["KICAD_CONFIG_HOME"] = str(self.root / "absent")
+        self.assertEqual(config_home_hint(), self.root / "absent")
+        self.assertFalse((self.root / "absent").exists())
+
+    def test_target_version_is_major_minor(self) -> None:
+        self.assertEqual(TARGET_KICAD_VERSION, "10.0")
+
+    def test_versioned_config_dirs_lists_existing_dirs_newest_first(self) -> None:
+        self.assertEqual(versioned_config_dirs(self.root / "absent"), ())
+        for name in ("8.0", "10.0", "9.0", "10.99", "OLDNINE", "7"):
+            (self.root / name).mkdir()
+        (self.root / "11.0").write_text("a file, not a directory", encoding="utf-8")
+        self.assertEqual(
+            versioned_config_dirs(self.root),
+            tuple(self.root / n for n in ("10.99", "10.0", "9.0", "8.0")),
+        )
 
     @unittest.skipIf(platform.system() == "Windows", "HOME layout is POSIX")
-    def test_first_versioned_directory_with_a_table_else_the_default(self) -> None:
-        os.environ.pop("KICAD_CONFIG_HOME", None)
+    def test_default_config_base_is_the_platform_kicad_directory(self) -> None:
         os.environ["HOME"] = str(self.root)
-        base = (
-            self.root / "Library" / "Preferences" / "kicad"
-            if platform.system() == "Darwin"
-            else self.root / ".config" / "kicad"
-        )
-        self.assertEqual(find_config_dir(), base / "10.0")
-        (base / "9.0").mkdir(parents=True)
-        (base / "9.0" / "fp-lib-table").write_text("(fp_lib_table)", encoding="utf-8")
-        self.assertEqual(find_config_dir(), base / "9.0")
+        os.environ.pop("XDG_CONFIG_HOME", None)
+        if platform.system() == "Darwin":
+            expected = self.root / "Library" / "Preferences" / "kicad"
+        else:
+            expected = self.root / ".config" / "kicad"
+            os.environ["XDG_CONFIG_HOME"] = str(self.root / "xdg")
+            self.assertEqual(default_config_base(), self.root / "xdg" / "kicad")
+            os.environ.pop("XDG_CONFIG_HOME")
+        self.assertEqual(default_config_base(), expected)
+        self.assertFalse(expected.exists())
 
-    def test_finding_creates_nothing(self) -> None:
-        os.environ["KICAD_CONFIG_HOME"] = str(self.root / "absent")
-        self.assertEqual(find_config_dir(), self.root / "absent")
-        self.assertFalse((self.root / "absent").exists())
+    @unittest.skipIf(platform.system() == "Windows", "shell stand-in is POSIX")
+    def test_installed_version_reports_major_minor(self) -> None:
+        for output, expected in (
+            ("10.0.1", "10.0"),
+            ("10.99.0-5580-gd4f4523276", "10.99"),
+            ("9.0.1+dfsg-1", "9.0"),
+        ):
+            with self.subTest(output=output):
+                cli = _fake_cli(self.root, f'test "$1" = --version && echo {output}')
+                self.assertEqual(installed_kicad_version(cli), expected)
+
+    @unittest.skipIf(platform.system() == "Windows", "shell stand-in is POSIX")
+    def test_installed_version_failures_are_distinct(self) -> None:
+        with self.assertRaises(KicadCliNotFoundError):
+            installed_kicad_version(self.root / "missing")
+        for body in ("echo not-a-version", "echo 10.0.1; exit 3"):
+            with self.subTest(body=body), self.assertRaises(KicadVersionError):
+                installed_kicad_version(_fake_cli(self.root, body))
+
+    def test_installed_version_uses_adr_0007_discovery(self) -> None:
+        os.environ["KICAD_CLI"] = str(self.root / "missing")
+        with (
+            patch("kicad_primitives._kicad_cli.shutil.which", return_value=None),
+            self.assertRaises(KicadCliNotFoundError),
+        ):
+            installed_kicad_version()
 
 
 class SettingsTests(unittest.TestCase):

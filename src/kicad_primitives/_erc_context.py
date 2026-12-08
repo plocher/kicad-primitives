@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -10,7 +11,8 @@ from lossless_sexpr import AtomNode, ListNode, ParseError, parse, quote
 
 from . import tables
 from ._erc_types import ErcContextError
-from .settings import InvalidSettingsError, Settings, find_config_dir
+from .kicad import config_dir
+from .settings import InvalidSettingsError, Settings
 
 if TYPE_CHECKING:
     from .projects import Project
@@ -29,7 +31,8 @@ def _variables(project: Project, home: Path) -> dict[str, str]:
         environment = payload.get("environment", {})
         if not isinstance(environment, dict):
             raise ErcContextError("Invalid KiCad environment configuration")
-        raw = environment.get("vars", {})
+        # A fresh KiCad 10 writes "vars": null when no path variable is set.
+        raw = environment.get("vars") or {}
         if not isinstance(raw, dict) or any(
             not isinstance(k, str) or not isinstance(v, str) for k, v in raw.items()
         ):
@@ -154,9 +157,15 @@ def _snapshot_kind(
     return raw.encode("utf-8")
 
 
-def library_table_snapshot(project: Project) -> tuple[Path, bytes, bytes]:
-    """Flatten native effective leaves while preserving raw metadata and context."""
-    home = find_config_dir()
+def library_table_snapshot(
+    project: Project, *, kicad_cli: str | PathLike[str] | None
+) -> tuple[Path, bytes, bytes]:
+    """Flatten native effective leaves while preserving raw metadata and context.
+
+    The config directory follows the full level-1 order; ERC runs KiCad, so
+    asking the same *kicad_cli* for its version is part of its purpose.
+    """
+    home = config_dir(kicad_cli=kicad_cli)
     variables = _variables(project, home)
     return (
         home,
