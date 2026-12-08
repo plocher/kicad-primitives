@@ -425,6 +425,41 @@ class RenameTests(FootprintCase):
         self.assertNotIn(b"pending", self.read("R_0603_New"))
 
 
+class FootprintRenameEditTests(FootprintCase):
+    """``Footprint.rename``: KiCad's in-memory rename; the file follows at save."""
+
+    def test_rename_edits_memory_and_binds_the_new_file(self) -> None:
+        original = self.read("R_0603")
+        footprint = self.load("R_0603")
+        footprint.rename("R_0603_New")
+        self.assertEqual(footprint.name, "R_0603_New")
+        self.assertEqual(footprint.path, self.path / "R_0603_New.kicad_mod")
+        self.assertEqual(footprint.declared_name, "R_0603_New")
+        self.assertEqual(footprint.attribute("Value").value, "R_0603_New")
+        self.assertTrue(footprint.is_modified)
+        self.assertEqual(self.read("R_0603"), original)  # no file touched
+        self.assertFalse((self.path / "R_0603_New.kicad_mod").exists())
+        footprint.save()  # writes the new file; the old one stays (level 0)
+        self.assertTrue((self.path / "R_0603_New.kicad_mod").exists())
+        self.assertEqual(self.read("R_0603"), original)
+        self.assertFalse(footprint.is_modified)
+
+    def test_rename_keeps_a_value_that_is_not_the_name(self) -> None:
+        footprint = self.load("Mismatch")
+        footprint.rename("Mismatch_New")
+        self.assertEqual(footprint.declared_name, "Mismatch_New")
+        self.assertEqual(footprint.attribute("Value").value, "InternalName")
+
+    def test_rename_to_the_same_name_is_a_no_op_and_bad_names_fail(self) -> None:
+        footprint = self.load("R_0603")
+        footprint.rename("R_0603")
+        self.assertFalse(footprint.is_modified)
+        for bad in ("", " x", "a/b", "a:b", ".."):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                footprint.rename(bad)
+        self.assertFalse(footprint.is_modified)
+
+
 class SymlinkTests(FootprintCase):
     def test_library_under_a_symlinked_parent_binds_to_the_real_path(self) -> None:
         link = self.root / "via-link"
