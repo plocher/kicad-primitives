@@ -213,7 +213,7 @@ and [wildcards_and_files_ext.cpp:126–127](https://github.com/KiCad/kicad-sourc
 - Attribute edits belong to placed symbols, not project-level workflows.
 - PCB document models remain unsupported.
 - Sheet instances and per-instance data are #79 work.
-- Closing or discarding one project-owned sheet file alone is #78 work and raises `UnsupportedSchematicOperationError`.
+- A project-owned sheet file has no close or discard of its own (ADR 0010 D6). It follows the project's `close()` or `discard()` until `Project.load` replaces them (#93).
 - No connectivity check, lock policy, or backup policy runs inside a primitive.
 - Save-as supports the bounded profile above, not arbitrary relocation layouts.
 

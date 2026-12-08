@@ -6,27 +6,28 @@
 The library owns live editable Symbol, SymbolBody, SymbolPin, SymbolRectangle, and SymbolText objects.
 Edits change pending source. Only an explicit `save()` writes that source.
 
-`kicad_primitives.symbols.SymbolLibrary` opens one `.kicad_sym` file by path or by registered nickname.
-It does not discover libraries, open a project, or edit schematic caches.
+`kicad_primitives.symbols.SymbolLibrary` loads one `.kicad_sym` file from an explicit path into a model ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) level 0).
+It does not resolve nicknames, discover libraries, open a project, or edit schematic caches.
 The optional SVG export invokes KiCad on a temporary copy.
 The package remains pre-alpha (`0.0.0` informational). This is not the whole functional TOC.
 Released donor dependencies wait for `1.0.0` on public PyPI ([ADR 0005](adr/0005-distribution-and-versioning.md)).
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** open by path or registered nickname, with one object per open library; declared and effective (inherited) inspection; attribute set, add, and delete; pin add, set, and delete; `ensure_body`; rectangle and body-text add, set, and delete; symbol create, rename, delete, copy, and cross-library copy; SVG export; `validate()`; bare `save()`; `changed_on_disk()`; native `.bak` `backup()`; `save_as()`, `discard()`, and `close()`.
+- **Supported:** `load(path)`, a new independent model on every call; declared and effective (inherited) inspection; attribute set, add, and delete; pin add, set, and delete; `ensure_body`; rectangle and body-text add, set, and delete; symbol create, rename, delete, copy, and cross-library copy; SVG export; `validate()`; bare `save()`; `changed_on_disk()`; native `.bak` `backup()`; and `save_as()`. A model has no `close()`, `discard()`, or `with` support.
 - **Defined, explicit failure:** writes to formats other than `20251024`; effective resolution of derived symbols with their own bodies, missing parents, or cycles; deleting a symbol that another symbol extends; cross-library copy before its parent exists in the destination; ambiguous symbol, attribute, or pin identities.
 - **Deferred past 1.0:** unit split and restructure; stroke, fill, text effects, and other graphic primitives; library discovery roots on this surface (use `find_libraries` on [tables.md](tables.md)).
 
-## Open and inspect
+## Load and inspect
 
 ```python
 from kicad_primitives.symbols import SymbolLibrary
 from kicad_primitives.tables import LibraryTables
 
-library = SymbolLibrary.open("Example.kicad_sym")
+library = SymbolLibrary.load("Example.kicad_sym")
+# By nickname, until library collections land (#92): resolve, then load.
 tables = LibraryTables.open(config_home="/path/to/kicad/10.0")
-same = SymbolLibrary.open("Device", tables=tables)   # registered nickname
+device = SymbolLibrary.load(tables.resolve("Device", library_type="symbol").resolved_path)
 print(library.version)
 for symbol in library.symbols:
     print(symbol.name, symbol.extends)
@@ -48,8 +49,9 @@ for body in effective.bodies:
         print(text.text, text.x, text.y, text.rotation)
 ```
 
-`open(target, tables=None)` takes a nickname or a path. Every `Path` is a file path. With explicit `tables`, a `str` is first tried as a registered symbol nickname; an unregistered `str` is a path. Without `tables`, a `str` that names an existing path is that path at once; otherwise the default `LibraryTables.open()` context is consulted, and a missing nickname or a malformed or unreadable table falls back to the string as a path. Pass a `Path` to skip nickname lookup altogether.
-The same library, by resolved real path, opens to the same object until it is closed or discarded ([ADR 0009](adr/0009-primitives-not-an-executive.md) registry). A second open while the first is still open sees its pending edits. Exit the first object to read the file again.
+`load(path)` takes a filesystem path, as a `str` or a `Path`; a relative path is relative to the process working directory. It consults no library table: a nickname is not a path. A missing file raises `FileNotFoundError`.
+Every call reads the file again and returns a new, independent model. Two loads of one file are two models: an edit in one does not show in the other. Nothing is held between load and save, and there is no registry. A model that a client drops loses its unsaved edits.
+Inside one model, a symbol reached twice is the same object.
 
 `SymbolAttribute` holds one named value and its declaration provenance.
 Symbol, SymbolBody, SymbolPin, SymbolRectangle, and SymbolText are stable source-backed handles.
@@ -85,7 +87,7 @@ Work on a disposable copy while trying the recipe.
 ```python
 from kicad_primitives.symbols import SymbolLibrary
 
-library = SymbolLibrary.open("Example.kicad_sym")
+library = SymbolLibrary.load("Example.kicad_sym")
 part = library.symbol("Part")
 part.set_attribute("Description", 'Updated description with "quotes"')
 assert part.attribute("Description").value == 'Updated description with "quotes"'
@@ -106,7 +108,7 @@ library.export_svgs("/tmp/symbol-svgs")  # kicad-cli inspection hook; optional k
 library.create_symbol("Empty")
 library.create_symbol("Child", extends="Part")
 library.copy_symbol("Part", "PartCopy")
-other = SymbolLibrary.open("Other.kicad_sym")
+other = SymbolLibrary.load("Other.kicad_sym")
 other.copy_symbol_from(library, "Part", "Imported")  # parent must exist if extends
 library.rename_symbol("PartCopy", "Part2")
 library.delete_symbol("Empty")
@@ -115,9 +117,8 @@ library.validate()           # Optional: content can be written. No write, no Ki
 if library.changed_on_disk():  # Optional: someone else wrote the file.
     raise RuntimeError("changed on disk")
 library.backup()             # Optional: copy the disk bytes to Example.bak.
-library.save()               # Bare write to the opened path. Checks nothing.
-library.close()              # Clean now, so no write. A dirty close saves first.
-other.discard()              # Abandon the unsaved Other import and exit.
+library.save()               # Bare write to the loaded path. Checks nothing.
+# Not saving `other` is how to abandon its import: drop the model.
 ```
 
 `Symbol.set_attribute(name, value)` creates a missing declared attribute, updates a different value, or preserves equal-value bytes exactly.
@@ -164,7 +165,7 @@ Same-library create/rename/delete/copy are supported; rename rewrites body names
 Delete refuses when another symbol still extends the target.
 Cross-library `copy_symbol_from` copies a declared definition into this library;
 `extends` is kept and the parent must already exist in the destination (copy
-parents first). Path discovery may use library tables; this method takes opened
+parents first). Path discovery may use library tables; this method takes loaded
 libraries only.
 Unit restructuring beyond `ensure_body` remains outside this surface.
 Changing a declared empty mandatory attribute changes its declared value; inspect `resolve()` separately to understand the effective inherited value.
@@ -178,9 +179,9 @@ Replacement values must be strings without NUL and must encode as UTF-8.
 
 ## Limits
 
-- No discovery roots, project open, or schematic cache edit on this surface. Nickname open needs a table context; `find_libraries` and `portable_uri` are on [tables.md](tables.md).
+- No discovery roots, project open, or schematic cache edit on this surface. To load by nickname, resolve the path with `LibraryTables.resolve()` first; `find_libraries` and `portable_uri` are on [tables.md](tables.md).
 - No unit split/restructure beyond `ensure_body` on this surface.
-- `copy_symbol_from` does not open tables or resolve nicknames; pass opened libraries.
+- `copy_symbol_from` does not open tables or resolve nicknames; pass loaded libraries.
 - `ensure_body` creates empty bodies only; it does not restructure multi-unit definitions.
 - Rectangle/text authoring is minimal: start/end, text value, position, rotation, and delete. Stroke/fill, text effects, and other graphic primitives stay out of scope (post-1.0).
 - `export_svgs` needs a resolvable `kicad-cli`; pure file edits do not.
@@ -188,30 +189,13 @@ Replacement values must be strings without NUL and must encode as UTF-8.
 
 ## Persistence and errors
 
-### Close, discard, and `with`
-`path` reports the artifact's current destination.
+### Model state
+`path` reports the model's current destination.
 `is_modified` is a flag that edits set (ADR 0009). An edit back to the original content leaves it set.
 `save()` and `save_as(path)` clear it only after successful persistence.
 The library keeps a fingerprint of what it read, not a copy of the bytes: size, a stat stamp (device, inode, modification time), and a content hash. A check stats the file first; a different size is a change, the same size and stamp are no change, and only otherwise is the file read and hashed.
 `validate()` checks that the current content can be written; it writes nothing and runs no KiCad.
-`close()` on a clean library writes nothing. Open then close never writes and never fails.
-`close()` on a dirty library runs the bare `save()`, then exits. It makes no backup and runs no check.
-If that save fails, `close()` raises the save error. The library stays open with its pending changes.
-Then retry, `save_as()` elsewhere, or `discard()`.
-
-`discard()` is terminal exit without writing. It is not rollback or reload. Library `revert()` belongs to [#78](https://github.com/plocher/kicad-primitives/issues/78) (ADR 0011 D6).
-Close and discard invalidate owned Symbol/Body/Pin/Rectangle/Text handles.
-Operational access then raises an explicit lifecycle or stale-handle error.
-`path`, `is_closed`, and previously captured immutable inspection values remain diagnostic data.
-Close is idempotent after exit. Mutations, discard, and finalizers never write.
-Open a new artifact to start another editing lifetime.
-
-```python
-with SymbolLibrary.open("Example.kicad_sym") as library:
-    library.symbol("Part").set_attribute("Description", "New")
-# Normal exit: close() saved the change.
-# An exception inside the block: discard(), nothing written.
-```
+A model has no close, discard, or `with` support (ADR 0010 D1). To drop unsaved edits, drop the model. To read the file again, load a new model. Library `revert()` is deferred (ADR 0010 D7).
 
 ### Same-location save
 
@@ -277,7 +261,6 @@ Errors exported from `kicad_primitives.symbols`:
 - `AmbiguousSymbolError` / `AmbiguousAttributeError` / `AmbiguousPinError`: non-unique identity.
 - `InheritanceError`: effective definition cannot be established.
 - `StaleSymbolError`: an editable symbol, body, pin, rectangle, or text no longer belongs to live source.
-- `LibraryLifecycleError`: closed or discarded library.
 - `KicadCliNotFoundError`: `export_svgs` could not resolve `kicad-cli`.
 - `SymbolLibraryError`: shared base for the package errors.
 
