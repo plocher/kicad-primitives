@@ -24,7 +24,7 @@ No save runs KiCad, makes a backup, checks a lock, or verifies connectivity. A c
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** `Project.schematic()`; `Schematic.files`, `root_files`, `file(path)`, `save()`, `validate()`, `revert()`; `SheetFile.load(path)`, `changed_on_disk()`, `save()`, `validate()`, and `revert()`; merged placed-symbol read; title block; geometry and electrical-structure read; `PlacedSymbol.set_attribute` and custom `delete_attribute`; `EmbeddedSymbol.update_from_library`; project-scope ERC and SVG export.
+- **Supported:** `Project.schematic()`; `Schematic.files`, `root_files`, `file(path)`, `save()`, `validate()`, `revert()`; `SheetFile.load(path)`, `SheetFile.empty(path)`, `changed_on_disk()`, `save()`, `validate()`, and `revert()`; merged placed-symbol read; title block; geometry and electrical-structure read; `PlacedSymbol.set_attribute` and custom `delete_attribute`; `EmbeddedSymbol.update_from_library`; project-scope ERC and SVG export.
 - **Defined, explicit failure:** a differing Reference (reference annotation); flag names; mandatory-attribute deletion; power-symbol Value changes; document-only `SheetFile.erc()`; edits to formats other than `20260306`; inherited or structurally different library definitions in `update_from_library`.
 - **Deferred:** sheet instances, per-instance data, and sheet-symbol edits (#79); reference annotation and flag editing; geometry editing; SVG plot options.
 
@@ -42,6 +42,7 @@ root = schematic.root_files[0]
 child = schematic.file("/path/to/board/sub/child.kicad_sch")  # KeyError for outsiders
 
 one = SheetFile.load("/path/to/any.kicad_sch")  # level 0, outside a project
+new = SheetFile.empty("/path/to/new.kicad_sch")  # no file needed
 ```
 
 `Project.schematic()` loads every sheet file reachable from the root sheet files.
@@ -50,6 +51,7 @@ Each `Sheetfile` resolves relative to its parent sheet's directory.
 A missing sheet file raises `InvalidSchematicError`. A cycle or a `${...}` Sheetfile raises `UnsupportedSchematicOperationError`.
 Repeated access returns the same objects. Retained handles observe pending edits.
 `SheetFile.load(path)` reads one file into a new, independent model on every call. Two loads of one file are two models; a project-held sheet file is not shared with a sheet file that a client loads itself.
+`SheetFile.empty(path)` makes a sheet-file model with what KiCad writes for a new schematic: the write format `20260306`, a new root UUID, A4 paper, no items, and one sheet instance with page 1. It reads and writes nothing. `save()` creates the file; until then, `changed_on_disk()` is true only when a file appears at the path. The empty model is not part of any project.
 
 ## Placed symbols
 

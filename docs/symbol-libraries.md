@@ -14,7 +14,7 @@ Released donor dependencies wait for `1.0.0` on public PyPI ([ADR 0005](adr/0005
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** `load(path)`, a new independent model on every call; declared and effective (inherited) inspection; attribute set, add, and delete; pin add, set, and delete; `ensure_body`; rectangle and body-text add, set, and delete; symbol create, rename, delete, copy, and cross-library copy; SVG export; `validate()`; bare `save()`; `changed_on_disk()`; native `.bak` `backup()`; and `save_as()`. A model has no `close()`, `discard()`, or `with` support.
+- **Supported:** `load(path)`, a new independent model on every call; `empty(path)` for a library file that does not exist; declared and effective (inherited) inspection; attribute set, add, and delete; pin add, set, and delete; `ensure_body`; rectangle and body-text add, set, and delete; symbol create, rename, delete, copy, and cross-library copy; SVG export; `validate()`; bare `save()`; `changed_on_disk()`; native `.bak` `backup()`; and `save_as()`. A model has no `close()`, `discard()`, or `with` support.
 - **Defined, explicit failure:** writes to formats other than `20251024`; effective resolution of derived symbols with their own bodies, missing parents, or cycles; deleting a symbol that another symbol extends; cross-library copy before its parent exists in the destination; ambiguous symbol, attribute, or pin identities.
 - **Deferred past 1.0:** unit split and restructure; stroke, fill, text effects, and other graphic primitives; library discovery roots on this surface (use `find_libraries` on [tables.md](tables.md)).
 
@@ -28,6 +28,7 @@ library = SymbolLibrary.load("Example.kicad_sym")
 # By nickname, until library collections land (#92): resolve, then load.
 tables = LibraryTables.open(config_home="/path/to/kicad/10.0")
 device = SymbolLibrary.load(tables.resolve("Device", library_type="symbol").resolved_path)
+new = SymbolLibrary.empty("New.kicad_sym")   # no file needed; save() creates it
 print(library.version)
 for symbol in library.symbols:
     print(symbol.name, symbol.extends)
@@ -79,6 +80,8 @@ Bodies retain their `(unit, body_style)` identity.
 Zero means common content, not an additional placed unit/style.
 Choose the body style your client needs; do not sum alternate styles into a pin count or join pins by name alone.
 There is intentionally no lossy, flattened `.pins` adapter.
+
+`SymbolLibrary.empty(path)` makes a library model with no symbols in the write format `20251024`. It reads and writes nothing. `save()` creates the file; until then, `changed_on_disk()` is true only when a file appears at the path.
 
 ## Edit, preview, save
 

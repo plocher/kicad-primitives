@@ -20,7 +20,7 @@ remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** config-home discovery; read and resolve global and project symbol and footprint tables; `${VAR}` expansion; nested `Table` rows; project shadowing; `find_libraries` under explicit roots; `portable_uri` spelling; `add_entry`, `rename`, `set_uri`, and `delete` on physical tables; `validate()`, `changed_on_disk()`, bare `save()`, and `save_as()`; level-0 `LibraryTable.load(path)` of one table file.
+- **Supported:** config-home discovery; read and resolve global and project symbol and footprint tables; `${VAR}` expansion; nested `Table` rows; project shadowing; `find_libraries` under explicit roots; `portable_uri` spelling; `add_entry`, `rename`, `set_uri`, and `delete` on physical tables; `validate()`, `changed_on_disk()`, bare `save()`, and `save_as()`; level-0 `LibraryTable.load(path)` of one table file and `LibraryTable.empty(path, library_type)` for a table file that does not exist.
 - **Defined, explicit failure:** ambiguous direct nicknames on an editing target; duplicate add or rename targets; links, multiply linked files, and files with no write permission bits on save.
 - **Interim gap until #92:** on a table from `LibraryTable.load(path)`, `entry.resolved_path` and `entry.included_table` raise `LibraryTablesError`; resolve through `LibraryTables`.
 - **Stored, not interpreted:** remote and plugin library types keep their rows, but resolution treats `uri` as a filesystem path.
@@ -44,14 +44,11 @@ print(dict(tables.path_variables))
 print(tables.table_path("symbol", "global"))
 ```
 
-When `config_home` is omitted, discovery order is:
-
-1. `KICAD_CONFIG_HOME`
-2. First platform candidate that already contains a table file
-3. Preferred versioned default path (may be empty)
-
-Platform candidates cover macOS Preferences, Linux `~/.config/kicad`, and
-Windows `%APPDATA%\\kicad`, including versioned `10.0` / `9.0` / `8.0` folders.
+When `config_home` is omitted, `kicad_primitives.settings.find_config_dir()`
+chooses it. The order is in [settings.md](settings.md#find-the-configuration-directory).
+`kicad_common.json` is read through `kicad_primitives.settings.Settings`, and the
+project's `.kicad_pro` through `kicad_primitives.projects.ProjectFile`. A missing
+or invalid file of either kind gives no variables here; it is not an error.
 There is no Mac-only hard-coded `${KICAD10_*}` contract.
 
 ## Use
@@ -141,7 +138,16 @@ table.add_entry("Local", "${KIPRJMOD}/Local.kicad_sym")
 table.save()
 ```
 
-`LibraryTable.load(path)` reads one table file into a new, independent model ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) level 0). Every call returns a new object. The library type comes from the file's root (`sym_lib_table` or `fp_lib_table`). A missing file raises `FileNotFoundError`; a file that is not a table raises `InvalidLibraryTableError`. An empty model of a missing file is later work (#91).
+`LibraryTable.load(path)` reads one table file into a new, independent model ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) level 0). Every call returns a new object. The library type comes from the file's root (`sym_lib_table` or `fp_lib_table`). A missing file raises `FileNotFoundError`; a file that is not a table raises `InvalidLibraryTableError`.
+
+```python
+table = LibraryTable.empty("/path/to/board/sym-lib-table", "symbol")
+table.add_entry("Local", "${KIPRJMOD}/Local.kicad_sym")
+table.save()   # creates the file
+```
+
+`LibraryTable.empty(path, library_type)` makes a table model with no entries for a file that does not exist, for example a project with no `sym-lib-table`. It reads and writes nothing. *library_type* is `"symbol"` or `"footprint"`; another value raises `ValueError`. The model is like a loaded table: no `scope` and no path variables. `save()` creates the file. Until then, `changed_on_disk()` is true only when a file appears at the path.
+
 A loaded table has no `scope` (`None`) and no path variables or base directory. Its edits, `save()`, `save_as()`, `validate()`, and `changed_on_disk()` work as below. `entry.resolved_path` on any row, and `entry.included_table` on a `Table` row, raise `LibraryTablesError` until #92; resolve through `LibraryTables`. Relative URIs are never resolved against the table's own directory (KiCad uses the project directory or the working directory).
 
 ### Select and edit physical tables
@@ -229,7 +235,7 @@ Global and project tables can have the same basename. There is no combined conte
 
 Donor gates from EagleLib2KiCad environment tests plus nested-table and
 project-shadow cases live in
-`tests/functional/test_library_tables.py`. `LibraryTable.load` gates are in `tests/functional/test_model_load.py`. Discovery and portable-URI gates
+`tests/functional/test_library_tables.py`. `LibraryTable.load` gates are in `tests/functional/test_model_load.py`; `LibraryTable.empty` gates are in `tests/functional/test_level0_files.py`. Discovery and portable-URI gates
 are in `tests/functional/test_library_discovery.py`.
 
 ```bash

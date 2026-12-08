@@ -13,7 +13,7 @@ The package remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** `load(path)` of a directory, a new independent model on every call; cached `summaries` with explicit `refresh()`; per-file `failures`; live `footprint(name)`; immutable `Pad` values; `pad_count`, `unique_pad_count`, and `matches_filters`; attribute set, add, and delete; `validate()`; `changed_on_disk()`; bare `save()`; `save_as(path)`; immediate `create`, `copy`, `copy_from`, `delete`, and `rename`. A model has no `close()`, `discard()`, `with`, or `on_close`.
+- **Supported:** `load(path)` of a directory, a new independent model on every call; cached `summaries` with explicit `refresh()`; per-file `failures`; live `footprint(name)`; `Footprint.empty(path)` for a new footprint file; immutable `Pad` values; `pad_count`, `unique_pad_count`, and `matches_filters`; attribute set, add, and delete; `validate()`; `changed_on_disk()`; bare `save()`; `save_as(path)`; immediate `create`, `copy`, `copy_from`, `delete`, and `rename`. A model has no `close()`, `discard()`, `with`, or `on_close`.
 - **Defined, explicit failure:** edits, `validate()`, and writes on any format other than `20260206`; future formats on read; links and read-only files on same-location save; an existing `save_as` destination; ambiguous attribute identity; invalid names.
 - **Deferred past 1.0:** pad, graphics, 3D-model, and geometry editing; fuzzy search scoring; lineage comparison (consumer logic or [#34](https://github.com/plocher/kicad-primitives/issues/34)); SVG export of footprints through this surface.
 
@@ -35,6 +35,18 @@ assert other_model is not library   # two loads are two models
 The library binds to the resolved real path of the directory (`library.path`), so a library reached through a symlinked parent still creates, copies, renames, and saves-as.
 Every call returns a new, independent model ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D1). There is no registry: an edit in one model does not show in another model of the same directory. A model that a client drops loses its unsaved edits.
 Loading parses every `.kicad_mod` once. A directory that does not exist raises `NotADirectoryError`. `load()` is the only constructor.
+
+### A new footprint file
+
+```python
+from kicad_primitives.footprints import Footprint
+
+footprint = Footprint.empty("/path/to/Resistor_SMD.pretty/R_Custom.kicad_mod")
+footprint.set_attribute("Description", "Custom resistor")
+footprint.save()   # creates the file
+```
+
+`Footprint.empty(path)` makes a footprint model for a file that does not exist. It reads and writes nothing. The name is the file stem, as KiCad names a footprint. The content is the minimal footprint that `create` writes: Reference `REF**`, Value equal to the name, no pads, and no graphics. `save()` creates the file; until then, `changed_on_disk()` is true only when a file appears at the path. A path that does not end with `.kicad_mod`, or a stem that is not a valid name, raises `ValueError`. The model is not reached through any library model: a `FootprintLibrary` sees the file after its next `refresh()`. Library membership on the model is #92 work.
 
 ## Use
 
