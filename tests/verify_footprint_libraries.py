@@ -4,7 +4,8 @@ Run with --help. Normal unittest discovery does not depend on local installation
 The output directory must not exist; every edit and every KiCad invocation uses a
 disposable copy beneath it. With ``--kicad-cli`` the copy is rendered with
 ``kicad-cli fp export svg`` after the edits, which proves KiCad 10 still loads
-every edited, created, copied, and renamed footprint.
+every edited, created, copied, and renamed footprint. Create, copy, and rename
+are the level-0 sequences of ``docs/footprint-libraries.md`` (#100).
 """
 
 import argparse
@@ -15,7 +16,7 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
 
-from kicad_primitives.footprints import FootprintLibrary
+from kicad_primitives.footprints import Footprint, FootprintLibrary
 
 
 @dataclass(frozen=True)
@@ -72,10 +73,10 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
     library = FootprintLibrary.load(copy)
     no_op = 0
     for summary in library.summaries:
-        footprint = library.footprint(summary.name)
+        footprint = Footprint.load(summary.path)
         assert footprint.to_bytes() == summary.path.read_bytes(), "No-op byte mismatch"
+        assert not footprint.is_modified
         no_op += 1
-    assert not library.is_modified
     target = next(
         (s for s in library.summaries if s.version == 20260206),
         None,
@@ -83,7 +84,7 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
     edited: str | None = None
     exact: bool | None = None
     if target is not None:
-        footprint = library.footprint(target.name)
+        footprint = Footprint.load(target.path)
         before = footprint.to_bytes()
         old = footprint.attribute("Value").value
         new = old + ' [slice proof: "quoted" café \\ path]'
@@ -105,14 +106,17 @@ def _verify(path: Path, output: Path, cli: Path | None) -> LibraryResult:
         assert not footprint.is_modified
         edited = target.name
     created = "kicad_primitives_created"
-    library.create(created)
+    created_path = library.path / f"{created}.kicad_mod"
+    Footprint.empty(created_path).save_as(created_path)  # create
     copied: str | None = None
     renamed: str | None = None
     if target is not None:
         copied = f"{target.name}_copy"
-        library.copy(target.name, copied)
+        Footprint.load(target.path).save_as(library.path / f"{copied}.kicad_mod")
         renamed = f"{target.name}_renamed"
-        library.rename(copied, renamed)
+        moving = Footprint.load(library.path / f"{copied}.kicad_mod")
+        moving.save_as(library.path / f"{renamed}.kicad_mod")  # rename: save-as
+        library.delete(copied)  # rename: delete the old file
     library.refresh()
     names = {s.name for s in library.summaries}
     assert created in names and (renamed is None or renamed in names), (

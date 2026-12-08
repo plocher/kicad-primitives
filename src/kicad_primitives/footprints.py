@@ -1,12 +1,12 @@
 """Inspect and edit KiCad footprint libraries; parsing and writing stay private.
 
-A ``.pretty`` library is a directory of independent ``.kicad_mod`` files.
+Level 0 (ADR 0010 D3): a ``.pretty`` library is a directory of independent
+``.kicad_mod`` files. ``Footprint`` is one file: load, read, modify, and a
+bare save; ``validate()`` and ``changed_on_disk()`` are separate calls.
 ``FootprintLibrary`` is the directory: a cached table of contents with an
-explicit ``refresh()``, immediate directory operations, and the footprints
-reached through it. ``Footprint`` is one file: load, read, modify, and a bare
-save; ``validate()`` and ``changed_on_disk()`` are separate calls (ADR 0010).
-Every :meth:`FootprintLibrary.load` makes a new, independent model; there is
-no close.
+explicit ``refresh()``, and ``delete()`` of one file. Library membership is
+not a level-0 fact; it is level-1 work (#92). Every load makes a new,
+independent model; there is no close.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ from ._footprint_types import (
     FootprintAttribute,
     FootprintFailure,
     FootprintLibraryError,
-    FootprintLifecycleError,
     FootprintSummary,
     InvalidFootprintError,
     Pad,
@@ -40,7 +39,6 @@ __all__ = [
     "FootprintFailure",
     "FootprintLibrary",
     "FootprintLibraryError",
-    "FootprintLifecycleError",
     "FootprintSummary",
     "InvalidFootprintError",
     "Pad",
@@ -66,18 +64,11 @@ def _require_name(name: str) -> str:
 class Footprint:
     """One ``.kicad_mod`` file with explicit persistence.
 
-    Reach an existing file through :meth:`FootprintLibrary.footprint`, or
-    make a new one with :meth:`empty`.
+    Load an existing file with :meth:`load`, or make a new one with
+    :meth:`empty`.
     """
 
-    def __init__(
-        self,
-        library: FootprintLibrary | None,
-        path: Path,
-        raw: bytes,
-        info: os.stat_result | None,
-    ) -> None:
-        self._library = library
+    def __init__(self, path: Path, raw: bytes, info: os.stat_result | None) -> None:
         self._path = path
         self._source = _footprint_parse.read_source(raw)
         # info None: no file was read (an empty model); save creates the file.
@@ -86,17 +77,38 @@ class Footprint:
         )
         self._mode = 0o644 if info is None else stat.S_IMODE(info.st_mode)
         self._modified = False
-        self._deleted = False
+
+    @classmethod
+    def load(cls, path: str | PathLike[str]) -> Footprint:
+        """Load one ``.kicad_mod`` file into a new, independent model.
+
+        *path* is a filesystem path; no library is consulted. Every call reads
+        the file again and returns a new object (ADR 0010), so two loads of
+        one file are two models.
+
+        Raises:
+            ValueError: *path* does not end with ``.kicad_mod``.
+            FileNotFoundError: the file does not exist.
+            InvalidFootprintError: the file is not one footprint.
+            UnsupportedOperationError: the file has a future format.
+        """
+        location = Path(path).expanduser().absolute()
+        if location.suffix != _SUFFIX:
+            raise ValueError(f"Footprint path must end with {_SUFFIX}: {location}")
+        info = location.stat()  # Before the read, so the stamp is never newer.
+        raw = location.read_bytes()
+        return cls(location, raw, info)
 
     @classmethod
     def empty(cls, path: str | PathLike[str]) -> Footprint:
         """Make a new minimal footprint model for *path* without disk access.
 
         The name is the file stem, as KiCad names a footprint. The content is
-        the minimal footprint that :meth:`FootprintLibrary.create` writes: a
-        Reference, a Value equal to the name, no pads, and no graphics.
-        :meth:`save` creates the file. Until then, :meth:`changed_on_disk` is
-        true only when a file appears at *path*.
+        the minimal footprint: a Reference, a Value equal to the name, no
+        pads, and no graphics. :meth:`save` creates the file, and
+        :meth:`save_as` with the same path creates it only when it does not
+        exist. Until then, :meth:`changed_on_disk` is true only when a file
+        appears at *path*.
 
         Raises:
             ValueError: *path* does not end with ``.kicad_mod``, or the stem
@@ -107,11 +119,7 @@ class Footprint:
             raise ValueError(f"Footprint path must end with {_SUFFIX}: {location}")
         name = _require_name(location.stem)
         raw = _footprint_parse.new_footprint_source(name, generator_version=__version__)
-        return cls(None, location, raw, None)
-
-    def _check_live(self) -> None:
-        if self._deleted:
-            raise FootprintLifecycleError(f"Footprint was deleted: {self._path}")
+        return cls(location, raw, None)
 
     def _accept(self, updated: _footprint_parse.ParsedFootprint) -> None:
         if updated is self._source:
@@ -132,95 +140,79 @@ class Footprint:
     @property
     def is_modified(self) -> bool:
         """Edit mark: set by a real change, cleared by a successful save."""
-        self._check_live()
         return self._modified
 
     @property
     def declared_name(self) -> str:
         """The name atom inside the file; KiCad replaces it with the stem on load."""
-        self._check_live()
         return self._source.name
 
     @property
     def version(self) -> int:
         """The file's declared format version (0 for a legacy file without one)."""
-        self._check_live()
         return self._source.version
 
     @property
     def description(self) -> str:
         """The ``(descr …)`` text, or an empty string."""
-        self._check_live()
         return self._source.description
 
     @property
     def tags(self) -> str:
         """The ``(tags …)`` keyword text, or an empty string."""
-        self._check_live()
         return self._source.tags
 
     @property
     def attributes(self) -> tuple[FootprintAttribute, ...]:
         """Current ``(property …)`` values in file order, including repeats."""
-        self._check_live()
         return self._source.attributes
 
     @property
     def footprint_type(self) -> str:
         """``smd``, ``through_hole``, or ``unspecified``."""
-        self._check_live()
         return self._source.footprint_type
 
     @property
     def flags(self) -> frozenset[str]:
         """Other ``(attr …)`` tokens, such as ``exclude_from_bom``."""
-        self._check_live()
         return self._source.flags
 
     @property
     def pads(self) -> tuple[Pad, ...]:
         """Every ``(pad …)`` in file order, as immutable values."""
-        self._check_live()
         return self._source.pads
 
     @property
     def pad_count(self) -> int:
         """Number of pad nodes, including NPTH and unnamed mechanical pads."""
-        self._check_live()
         return len(self._source.pads)
 
     @property
     def unique_pad_count(self) -> int:
         """KiCad 10.0.1 ``GetUniquePadCount(DO_NOT_INCLUDE_NPTH)``; see ``unique_pad_count``."""
-        self._check_live()
         return self.summary.unique_pad_count
 
     @property
     def summary(self) -> FootprintSummary:
         """An immutable row for the current in-memory content."""
-        self._check_live()
         return self._source.summary(self._path)
 
     def attribute(self, name: str) -> FootprintAttribute:
         """Inspect one attribute; missing raises ``KeyError``, repeats raise."""
-        self._check_live()
         return self._source.attribute(name)
 
     def matches_filters(
         self, patterns: Iterable[str], *, nickname: str | None = None
     ) -> bool:
         """Apply symbol ``ki_fp_filters`` patterns to this footprint's name."""
-        self._check_live()
         return matches_filters(self.name, patterns, nickname=nickname)
 
     def to_bytes(self) -> bytes:
         """Preview the current source bytes, including untouched opaque content."""
-        self._check_live()
         return self._source.document.render().encode("utf-8")
 
     def set_attribute(self, name: str, value: str) -> None:
         """Create, update, or exactly preserve one attribute in memory."""
-        self._check_live()
         name = _footprint_parse.require_attribute_name(name)
         try:
             self._source.attribute(name)
@@ -232,12 +224,10 @@ class Footprint:
 
     def add_attribute(self, name: str, value: str) -> None:
         """Create one new hidden attribute; an existing identity is refused."""
-        self._check_live()
         self._accept(_footprint_parse.insert_attribute(self._source, name, value))
 
     def delete_attribute(self, name: str) -> None:
         """Delete one unambiguous attribute and its leading separator."""
-        self._check_live()
         self._accept(_footprint_parse.delete_attribute(self._source, name))
 
     def validate(self, destination: str | PathLike[str] | None = None) -> None:
@@ -253,7 +243,6 @@ class Footprint:
         content with the file on disk; that is :meth:`changed_on_disk`.
         :meth:`save` does not call this; call it before a save when wanted.
         """
-        self._check_live()
         _footprint_parse.require_writeable(self._source.version)
         output = self._source.document.render().encode("utf-8")
         _footprint_parse.read_source(output)
@@ -267,7 +256,6 @@ class Footprint:
         equal and its stamp differs. A missing file counts as changed. This
         is a query: :meth:`save` does not call it.
         """
-        self._check_live()
         return _symbol_persist.changed_on_disk(self._fingerprint, self._path)
 
     def save(self) -> None:
@@ -284,7 +272,6 @@ class Footprint:
         with no write permission bits is refused. KiCad writes no backup for
         a footprint, and neither does this.
         """
-        self._check_live()
         output = self.to_bytes()
         written = _symbol_persist.write_source(
             self._path, output, mode=self._mode, label="Footprint"
@@ -302,11 +289,9 @@ class Footprint:
         existing, writable, non-symlink directory. The original file is not
         changed. Save-as writes and rebinds, and nothing else: it makes no
         library membership decision (owner, #90; membership is level-1 work,
-        #92). The footprint leaves the live set of the library it was reached
-        through, so ``library.footprint(old_name)`` reads the unchanged
-        original from disk again.
+        #92). Copy is a load plus save-as; rename is a load, a save-as, and a
+        delete of the old file.
         """
-        self._check_live()
         destination = Path(path).expanduser().absolute()
         if destination.suffix != _SUFFIX:
             raise ValueError(f"Destination must end with {_SUFFIX}: {destination}")
@@ -321,14 +306,10 @@ class Footprint:
             )
         output = source.document.render().encode("utf-8")
         written = _symbol_persist.save_new_source(destination, output, mode=self._mode)
-        old = self._path
         self._source = source
         self._path = destination
         self._fingerprint = Fingerprint.of(output, written)
         self._modified = False
-        if self._library is not None:
-            self._library._released_path(self, old)
-            self._library = None
 
 
 def _check_destination(target: Path) -> None:
@@ -362,9 +343,12 @@ def _check_destination(target: Path) -> None:
 
 
 class FootprintLibrary:
-    """One ``.pretty`` directory: cached summaries, live footprints, directory operations.
+    """One ``.pretty`` directory: the table of contents, its re-read, and delete.
 
-    Construct through :meth:`load`; the constructor is private.
+    Level 0 (ADR 0010 D3): the library knows which files the directory holds,
+    and nothing about loaded footprints. Load a footprint with
+    :meth:`Footprint.load`. Construct through :meth:`load`; the constructor is
+    private.
     """
 
     def __init__(self, path: Path, *, _via_load: bool = False) -> None:
@@ -376,7 +360,6 @@ class FootprintLibrary:
         self._summaries: dict[str, FootprintSummary] = {}
         self._failures: dict[str, FootprintFailure] = {}
         self._stamps: dict[str, tuple[int, int, int]] = {}
-        self._live: dict[str, Footprint] = {}
         self._scan()
 
     @classmethod
@@ -387,7 +370,7 @@ class FootprintLibrary:
         library binds to the resolved real path of the directory. Loading
         parses every ``.kicad_mod`` once into :attr:`summaries`. Every call
         returns a new object, so two loads of one directory are two models
-        (ADR 0010); a model that a client drops loses its unsaved edits.
+        (ADR 0010).
 
         Raises:
             NotADirectoryError: *path* is not an existing directory.
@@ -434,18 +417,12 @@ class FootprintLibrary:
                 self._load(path)
         for name in set(self._summaries) | set(self._failures):
             if name not in present:
-                self._summaries.pop(name, None)
-                self._failures.pop(name, None)
-                self._stamps.pop(name, None)
+                self._forget(name)
 
     def _forget(self, name: str) -> None:
         self._summaries.pop(name, None)
         self._failures.pop(name, None)
         self._stamps.pop(name, None)
-
-    def _released_path(self, footprint: Footprint, path: Path) -> None:
-        if self._live.get(path.stem) is footprint:
-            del self._live[path.stem]
 
     @property
     def path(self) -> Path:
@@ -458,11 +435,6 @@ class FootprintLibrary:
         return self._path.stem if self._path.suffix == ".pretty" else self._path.name
 
     @property
-    def is_modified(self) -> bool:
-        """Whether any footprint reached through this library carries an edit mark."""
-        return any(f.is_modified for f in self._live.values())
-
-    @property
     def summaries(self) -> tuple[FootprintSummary, ...]:
         """Cached rows, sorted by name, as of load or the last :meth:`refresh`."""
         return tuple(self._summaries[n] for n in sorted(self._summaries))
@@ -472,11 +444,6 @@ class FootprintLibrary:
         """Files that did not read as footprints, sorted by name; the rest loaded."""
         return tuple(self._failures[n] for n in sorted(self._failures))
 
-    @property
-    def footprints(self) -> tuple[Footprint, ...]:
-        """Live footprints reached through :meth:`footprint`, sorted by name."""
-        return tuple(self._live[n] for n in sorted(self._live))
-
     def summary(self, name: str) -> FootprintSummary:
         """One cached row by name; ``KeyError`` when absent from the cache."""
         return self._summaries[name]
@@ -485,123 +452,23 @@ class FootprintLibrary:
         """Rescan the directory and re-parse files whose size, mtime, or inode changed.
 
         New files appear, deleted files disappear, changed files are read
-        again. Live footprints are not touched; :meth:`Footprint.changed_on_disk`
-        still compares each with the file it read or last wrote.
+        again.
         """
         self._scan()
 
-    def footprint(self, name: str) -> Footprint:
-        """Read one live footprint from disk on first use; later calls return it.
-
-        Inside one library model, a footprint reached twice is the same
-        object (ADR 0010 D4). A new library load reads it again.
-        """
-        live = self._live.get(name)
-        if live is not None:
-            return live
-        path = self._file(name)
-        try:
-            info = path.stat()  # Before the read, so the stamp is never newer.
-            raw = path.read_bytes()
-        except FileNotFoundError as exc:
-            raise KeyError(name) from exc
-        footprint = Footprint(self, path, raw, info)
-        self._live[name] = footprint
-        return footprint
-
-    def _write_new(self, path: Path, raw: bytes, *, mode: int = 0o644) -> None:
-        _symbol_persist.save_new_source(path, raw, mode=mode)
-        self._load(path)
-
-    def create(self, name: str) -> None:
-        """Write a new minimal footprint file now; refuse an existing name."""
-        path = self._file(name)
-        if path.exists() or path.is_symlink():
-            raise FileExistsError(f"Footprint already exists: {path}")
-        self._write_new(
-            path,
-            _footprint_parse.new_footprint_source(name, generator_version=__version__),
-        )
-
-    def _copy_bytes(self, source_dir: Path, source_name: str, new_name: str) -> bytes:
-        source = source_dir / f"{_require_name(source_name)}{_SUFFIX}"
-        try:
-            raw = source.read_bytes()
-        except FileNotFoundError as exc:
-            raise KeyError(source_name) from exc
-        parsed = _footprint_parse.read_source(raw)
-        return _footprint_parse.renamed_source(parsed, source_name, new_name).encode(
-            "utf-8"
-        )
-
-    def copy(self, source_name: str, new_name: str) -> None:
-        """Duplicate one file on disk now under a new name, as KiCad's duplicate does.
-
-        The internal name becomes *new_name*; a Value equal to *source_name*
-        follows it. Other bytes are preserved. The source is read from disk,
-        not from a live footprint's pending edits.
-        """
-        destination = self._file(new_name)
-        if destination.exists() or destination.is_symlink():
-            raise FileExistsError(f"Footprint already exists: {destination}")
-        raw = self._copy_bytes(self._path, source_name, new_name)
-        self._write_new(destination, raw)
-
-    def copy_from(
-        self, other: FootprintLibrary, source_name: str, new_name: str
-    ) -> None:
-        """Copy one footprint file from another loaded library into this one, now."""
-        if not isinstance(other, FootprintLibrary):
-            raise TypeError("other must be a loaded FootprintLibrary")
-        destination = self._file(new_name)
-        if destination.exists() or destination.is_symlink():
-            raise FileExistsError(f"Footprint already exists: {destination}")
-        raw = self._copy_bytes(other._path, source_name, new_name)
-        self._write_new(destination, raw)
-
     def delete(self, name: str) -> None:
-        """Remove one file now; a live footprint for it becomes stale."""
+        """Remove the file ``<name>.kicad_mod`` now, and drop it from the cache.
+
+        A loaded :class:`Footprint` model of that file is not told; its
+        :meth:`Footprint.changed_on_disk` becomes true, and its
+        :meth:`Footprint.save` writes the file again.
+
+        Raises:
+            KeyError: no such file in the directory.
+            ValueError: *name* is not a valid footprint name.
+        """
         path = self._file(name)
         if not path.is_file():
             raise KeyError(name)
         path.unlink()
-        live = self._live.pop(name, None)
-        if live is not None:
-            live._deleted = True
         self._forget(name)
-
-    def rename(self, old_name: str, new_name: str) -> None:
-        """Rename one footprint now, as KiCad does: write new, fix names, delete old.
-
-        The new file carries *new_name* as its internal name, and its Value
-        when the Value equalled *old_name*. The old file is deleted after
-        the new one exists; if that delete fails, both files exist and
-        ``refresh()`` lists both. A live footprint is rebound to the new path
-        with the same substitution applied to its pending content; its edit
-        mark is unchanged. The rename reads the file on disk and does not
-        compare it with the file the live footprint read (ADR 0010): call
-        :meth:`Footprint.changed_on_disk` first when wanted.
-        """
-        source = self._file(old_name)
-        destination = self._file(new_name)
-        if old_name == new_name:
-            return
-        if not source.is_file():
-            raise KeyError(old_name)
-        if destination.exists() or destination.is_symlink():
-            raise FileExistsError(f"Footprint already exists: {destination}")
-        raw = source.read_bytes()
-        parsed = _footprint_parse.read_source(raw)
-        renamed = _footprint_parse.renamed_source(parsed, old_name, new_name).encode(
-            "utf-8"
-        )
-        self._write_new(destination, renamed, mode=stat.S_IMODE(source.stat().st_mode))
-        source.unlink()
-        self._forget(old_name)
-        live = self._live.pop(old_name, None)
-        if live is not None:
-            pending = _footprint_parse.renamed_source(live._source, old_name, new_name)
-            live._source = _footprint_parse.read_source(pending.encode("utf-8"))
-            live._path = destination
-            live._fingerprint = Fingerprint.of(renamed)
-            self._live[new_name] = live

@@ -1,4 +1,4 @@
-"""Footprint-library read model: two levels, cached summaries, immediate directory ops.
+"""Footprint level 0: one file per model, and a directory table of contents.
 
 Fixture provenance: ``tests/fixtures/footprints/Fixture.pretty`` holds
 hand-written KiCad 10 (format 20260206) files shaped like the installed
@@ -18,7 +18,6 @@ from tempfile import TemporaryDirectory
 from kicad_primitives.footprints import (
     Footprint,
     FootprintLibrary,
-    FootprintLifecycleError,
     FootprintSummary,
     InvalidFootprintError,
     Pad,
@@ -51,6 +50,9 @@ class FootprintCase(unittest.TestCase):
         shutil.copytree(FIXTURE, self.root / "Fixture.pretty")
         self.library = FootprintLibrary.load(self.root / "Fixture.pretty")
         self.path = self.library.path
+
+    def load(self, name: str) -> Footprint:
+        return Footprint.load(self.path / f"{name}.kicad_mod")
 
     def read(self, name: str) -> bytes:
         return (self.path / f"{name}.kicad_mod").read_bytes()
@@ -108,7 +110,7 @@ class SummaryTests(FootprintCase):
         summary = self.library.summary("Mismatch")
         self.assertEqual(summary.name, "Mismatch")
         self.assertEqual(summary.declared_name, "InternalName")
-        footprint = self.library.footprint("Mismatch")
+        footprint = self.load("Mismatch")
         self.assertEqual(footprint.name, "Mismatch")
         self.assertEqual(footprint.declared_name, "InternalName")
 
@@ -125,7 +127,7 @@ class SummaryTests(FootprintCase):
         self.assertEqual(counts["Ganged_A1_B12"], (3, 2))
 
     def test_pads_are_immutable_values(self) -> None:
-        pads = self.library.footprint("Connector_1x02_MP").pads
+        pads = self.load("Connector_1x02_MP").pads
         self.assertEqual(
             pads[0],
             Pad(
@@ -165,28 +167,43 @@ class SummaryTests(FootprintCase):
         self.assertFalse(r.matches_filters(["Fixture:R_*"]))
         self.assertTrue(matches_filters("R_0603", ["r_0603"]))
         self.assertFalse(matches_filters("R.0603", ["R?0603x"]))
-        self.assertTrue(self.library.footprint("R_0603").matches_filters(["R_*"]))
+        self.assertTrue(self.load("R_0603").matches_filters(["R_*"]))
 
 
-class LiveFootprintTests(FootprintCase):
-    def test_footprint_is_the_same_object_inside_one_model(self) -> None:
-        first = self.library.footprint("R_0603")
-        self.assertIs(self.library.footprint("R_0603"), first)
-        self.assertEqual(self.library.footprints, (first,))
-        self.assertFalse(first.is_modified)
-        self.assertFalse(self.library.is_modified)
-        self.assertEqual(first.to_bytes(), self.read("R_0603"))
-        self.assertEqual(first.summary, self.library.summary("R_0603"))
-        other = FootprintLibrary.load(self.path)
-        self.assertIsNot(other.footprint("R_0603"), first)
-        with self.assertRaises(KeyError):
-            self.library.footprint("Missing")
+class FootprintLoadTests(FootprintCase):
+    def test_every_load_is_a_new_independent_model(self) -> None:
+        first = self.load("R_0603")
+        second = self.load("R_0603")
+        self.assertIsNot(first, second)
+        first.set_attribute("Value", "changed")
+        self.assertEqual(second.attribute("Value").value, "R_0603")
+        self.assertFalse(second.is_modified)
+        self.assertEqual(second.to_bytes(), self.read("R_0603"))
+        self.assertEqual(second.summary, self.library.summary("R_0603"))
+        self.assertEqual(Footprint.load(str(second.path)).path, second.path)
+
+    def test_load_failures_are_explicit(self) -> None:
+        with self.assertRaises(FileNotFoundError):
+            self.load("Missing")
         with self.assertRaises(InvalidFootprintError):
-            self.library.footprint("Broken")
+            self.load("Broken")
         with self.assertRaises(UnsupportedOperationError):
-            self.library.footprint("Future")
+            self.load("Future")
         with self.assertRaises(ValueError):
-            self.library.footprint("../R_0603")
+            Footprint.load(self.path / "R_0603.txt")
+
+    def test_library_has_no_membership_surface(self) -> None:
+        for name in (
+            "footprint",
+            "footprints",
+            "is_modified",
+            "create",
+            "copy",
+            "copy_from",
+            "rename",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(self.library, name))
 
     def test_load_and_read_write_nothing(self) -> None:
         before = {
@@ -194,8 +211,8 @@ class LiveFootprintTests(FootprintCase):
         }
         library = FootprintLibrary.load(self.path)
         self.assertIsNot(library, self.library)
-        library.footprint("R_0603")
-        library.footprint("Legacy")
+        self.load("R_0603")
+        self.load("Legacy")
         after = {
             p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.path.iterdir()
         }
@@ -204,7 +221,7 @@ class LiveFootprintTests(FootprintCase):
 
 class RefreshTests(FootprintCase):
     def test_refresh_sees_external_add_change_rename_and_delete(self) -> None:
-        live = self.library.footprint("R_0603")
+        loaded = self.load("R_0603")
         original = self.read("R_0603")
         (self.path / "Added.kicad_mod").write_bytes(
             original.replace(b'"R_0603"', b'"Added"')
@@ -235,10 +252,9 @@ class RefreshTests(FootprintCase):
         self.assertEqual(self.library.summary("R_0603").tags, "changed")
         self.assertEqual(self.library.summary("Renamed").declared_name, "Legacy")
         self.assertEqual([f.name for f in self.library.failures], ["Future"])
-        # The live footprint keeps its open-time record.
-        self.assertIs(self.library.footprint("R_0603"), live)
-        self.assertEqual(live.tags, "resistor 0603")
-        self.assertEqual(live.to_bytes(), original)
+        # A loaded footprint keeps what it read; changed_on_disk() tells.
+        self.assertEqual(loaded.tags, "resistor 0603")
+        self.assertTrue(loaded.changed_on_disk())
 
     def test_refresh_reparses_only_changed_files(self) -> None:
         untouched = self.library.summary("Ganged_A1_B12")
@@ -252,158 +268,110 @@ class RefreshTests(FootprintCase):
         )
 
 
-class DirectoryOperationTests(FootprintCase):
-    def test_create_writes_a_minimal_footprint_now(self) -> None:
-        self.library.create("Fresh")
+class DeleteTests(FootprintCase):
+    def test_delete_removes_the_file_and_its_row(self) -> None:
+        loaded = self.load("Legacy")
+        self.library.delete("Legacy")
+        self.assertFalse((self.path / "Legacy.kicad_mod").exists())
+        self.assertNotIn("Legacy", [s.name for s in self.library.summaries])
+        # Level 0: the loaded model is not told; the file is gone.
+        self.assertTrue(loaded.changed_on_disk())
+        with self.assertRaises(KeyError):
+            self.library.delete("Legacy")
+        with self.assertRaises(ValueError):
+            self.library.delete("../R_0603")
+        self.library.delete("Broken")
+        self.assertEqual([f.name for f in self.library.failures], ["Future"])
+
+
+class LevelZeroSequenceTests(FootprintCase):
+    """Create, copy, and rename are sequences of level-0 calls (#100)."""
+
+    def test_create_is_empty_plus_save_as(self) -> None:
         path = self.path / "Fresh.kicad_mod"
-        self.assertTrue(path.is_file())
+        Footprint.empty(path).save_as(path)
+        self.library.refresh()
         summary = self.library.summary("Fresh")
         self.assertEqual(summary.declared_name, "Fresh")
         self.assertEqual(summary.version, 20260206)
         self.assertEqual(summary.attribute("Value").value, "Fresh")
         self.assertEqual(summary.attribute("Reference").value, "REF**")
         self.assertEqual((summary.pad_count, summary.unique_pad_count), (0, 0))
-        self.assertEqual(self.library.footprint("Fresh").to_bytes(), path.read_bytes())
         with self.assertRaises(FileExistsError):
-            self.library.create("Fresh")
-        with self.assertRaises(FileExistsError):
-            self.library.create("Broken")
-        for bad in ("", " x", "a/b", "a:b", "..", "a\x00"):
+            Footprint.empty(path).save_as(path)
+        for bad in ("", " x", "a:b", ".."):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                self.library.create(bad)
+                Footprint.empty(self.path / f"{bad}.kicad_mod")
         self.assertFalse(any(p.suffix == ".tmp" for p in self.path.iterdir()))
 
-    def test_copy_rewrites_name_and_matching_value_only(self) -> None:
-        self.library.copy("R_0603", "R_0603_Copy")
+    def test_copy_is_load_plus_save_as(self) -> None:
         original = self.read("R_0603")
-        copied = self.read("R_0603_Copy")
+        self.load("R_0603").save_as(self.path / "R_0603_Copy.kicad_mod")
         self.assertEqual(
-            copied,
+            self.read("R_0603_Copy"),
             original.replace(
                 b'(footprint "R_0603"', b'(footprint "R_0603_Copy"'
             ).replace(
                 b'(property "Value" "R_0603"', b'(property "Value" "R_0603_Copy"'
             ),
         )
-        self.assertEqual(
-            self.library.summary("R_0603_Copy").declared_name, "R_0603_Copy"
-        )
         self.assertEqual(self.read("R_0603"), original)
         # A Value that differs from the name is left alone.
-        self.library.copy("Mismatch", "Mismatch2")
+        self.load("Mismatch").save_as(self.path / "Mismatch2.kicad_mod")
         self.assertEqual(
             self.read("Mismatch2"),
             self.read("Mismatch").replace(
                 b'(footprint "InternalName"', b'(footprint "Mismatch2"'
             ),
         )
-        with self.assertRaises(KeyError):
-            self.library.copy("Missing", "X")
-        with self.assertRaises(FileExistsError):
-            self.library.copy("R_0603", "Legacy")
-        with self.assertRaises(InvalidFootprintError):
-            self.library.copy("Broken", "BrokenCopy")
-        self.assertFalse((self.path / "BrokenCopy.kicad_mod").exists())
-
-    def test_copy_from_another_open_library(self) -> None:
-        other_path = self.root / "Other.pretty"
+        # Across libraries: the destination is any directory.
+        other_path = self.real_root / "Other.pretty"
         other_path.mkdir()
+        self.load("Ganged_A1_B12").save_as(other_path / "Imported.kicad_mod")
         other = FootprintLibrary.load(other_path)
-        self.assertEqual(other.summaries, ())
-        other.copy_from(self.library, "Ganged_A1_B12", "Imported")
         self.assertEqual([s.name for s in other.summaries], ["Imported"])
         self.assertEqual(other.summary("Imported").unique_pad_count, 2)
-        self.assertIn(
-            b'(footprint "Imported"', (other_path / "Imported.kicad_mod").read_bytes()
-        )
-        with self.assertRaises(TypeError):
-            other.copy_from(self.path, "R_0603", "X")  # type: ignore[arg-type]
+        with self.assertRaises(FileExistsError):
+            self.load("R_0603").save_as(self.path / "Legacy.kicad_mod")
 
-    def test_delete_removes_the_file_and_invalidates_an_open_handle(self) -> None:
-        live = self.library.footprint("Legacy")
-        self.library.delete("Legacy")
-        self.assertFalse((self.path / "Legacy.kicad_mod").exists())
-        self.assertNotIn("Legacy", [s.name for s in self.library.summaries])
-        with self.assertRaises(FootprintLifecycleError):
-            live.to_bytes()
-        with self.assertRaises(KeyError):
-            self.library.footprint("Legacy")
-        with self.assertRaises(KeyError):
-            self.library.delete("Legacy")
-        self.library.delete("Broken")
-        self.assertEqual([f.name for f in self.library.failures], ["Future"])
-
-    def test_rename_follows_kicad_and_rebinds_an_open_handle(self) -> None:
-        original = self.read("R_0603")
-        live = self.library.footprint("R_0603")
-        live.set_attribute("Note", "pending")
-        pending = live.to_bytes()
-        self.library.rename("R_0603", "R_0603_New")
+    def test_rename_is_load_save_as_and_delete(self) -> None:
+        footprint = self.load("R_0603")
+        footprint.set_attribute("Note", "pending")
+        pending = footprint.to_bytes()
+        footprint.save_as(self.path / "R_0603_New.kicad_mod")
+        self.library.delete("R_0603")
+        self.library.refresh()
         self.assertFalse((self.path / "R_0603.kicad_mod").exists())
-        expected = original.replace(
-            b'(footprint "R_0603"', b'(footprint "R_0603_New"'
-        ).replace(b'(property "Value" "R_0603"', b'(property "Value" "R_0603_New"')
-        self.assertEqual(self.read("R_0603_New"), expected)
-        self.assertEqual([s.name for s in self.library.summaries][-1], "R_0603_New")
-        self.assertIs(self.library.footprint("R_0603_New"), live)
-        self.assertEqual(live.name, "R_0603_New")
-        self.assertEqual(live.declared_name, "R_0603_New")
-        self.assertEqual(live.attribute("Value").value, "R_0603_New")
-        self.assertEqual(live.attribute("Note").value, "pending")
-        self.assertTrue(live.is_modified)
+        # KiCad's rename: the internal name and a matching Value follow.
         self.assertEqual(
-            live.to_bytes(),
+            self.read("R_0603_New"),
             pending.replace(b'(footprint "R_0603"', b'(footprint "R_0603_New"').replace(
                 b'(property "Value" "R_0603"', b'(property "Value" "R_0603_New"'
             ),
         )
-        live.save()
-        self.assertIn(b'"Note" "pending"', self.read("R_0603_New"))
-        self.library.rename("Mismatch", "Mismatch_New")
-        self.assertEqual(
-            self.library.summary("Mismatch_New").attribute("Value").value,
-            "InternalName",
-        )
-        self.library.rename("Mismatch_New", "Mismatch_New")
-        with self.assertRaises(KeyError):
-            self.library.rename("Missing", "X")
-        with self.assertRaises(FileExistsError):
-            self.library.rename("Legacy", "Ganged_A1_B12")
-        self.assertTrue((self.path / "Legacy.kicad_mod").exists())
-
-    def test_rename_checks_nothing_and_changed_on_disk_is_the_check(self) -> None:
-        # ADR 0010: the rename does not compare the disk file with the file
-        # the live footprint read; the client asks changed_on_disk() first.
-        live = self.library.footprint("R_0603")
-        live.set_attribute("Note", "pending")
-        original = self.read("R_0603")
-        foreign = original.replace(b'(tags "resistor 0603")', b'(tags "foreign")')
-        (self.path / "R_0603.kicad_mod").write_bytes(foreign)
-        self.assertTrue(live.changed_on_disk())
-        self.library.rename("R_0603", "R_0603_New")
-        self.assertIn(b'(tags "foreign")', self.read("R_0603_New"))
-        self.assertIs(self.library.footprint("R_0603_New"), live)
-        self.assertTrue(live.is_modified)
-        self.assertEqual(live.tags, "resistor 0603")  # its pending content
-        self.assertFalse(any(p.suffix == ".tmp" for p in self.path.iterdir()))
+        self.assertEqual(footprint.name, "R_0603_New")
+        self.assertEqual(footprint.declared_name, "R_0603_New")
+        self.assertEqual(footprint.attribute("Note").value, "pending")
+        self.assertFalse(footprint.is_modified)
+        self.assertEqual([s.name for s in self.library.summaries][-1], "R_0603_New")
 
     def test_library_under_a_symlinked_parent_binds_to_the_real_path(self) -> None:
         link = self.root / "via-link"
         link.symlink_to(self.real_root, target_is_directory=True)
         library = FootprintLibrary.load(link / "Fixture.pretty")
         self.assertEqual(library.path, self.real_root / "Fixture.pretty")
-        library.create("Linked")
-        library.rename("Linked", "Linked2")
-        library.copy("Linked2", "Linked3")
-        self.assertEqual(
-            [s.name for s in library.summaries if s.name.startswith("Linked")],
-            ["Linked2", "Linked3"],
-        )
-        footprint = library.footprint("Linked2")
+        created = library.path / "Linked.kicad_mod"
+        Footprint.empty(created).save_as(created)
+        footprint = Footprint.load(created)
         footprint.set_attribute("Value", "x")
         footprint.save()
-        footprint.save_as(library.path / "Linked4.kicad_mod")
-        self.assertEqual(footprint.path, library.path / "Linked4.kicad_mod")
+        footprint.save_as(library.path / "Linked2.kicad_mod")
+        library.delete("Linked")
+        library.refresh()
+        self.assertEqual(
+            [s.name for s in library.summaries if s.name.startswith("Linked")],
+            ["Linked2"],
+        )
 
     def test_dangling_link_is_listed_as_a_failure(self) -> None:
         (self.path / "Dangling.kicad_mod").symlink_to(self.path / "missing.kicad_mod")
@@ -411,8 +379,8 @@ class DirectoryOperationTests(FootprintCase):
         failure = next(f for f in self.library.failures if f.name == "Dangling")
         self.assertIn("FileNotFoundError", failure.error)
         self.assertNotIn("Dangling", [s.name for s in self.library.summaries])
-        with self.assertRaises(KeyError):
-            self.library.footprint("Dangling")
+        with self.assertRaises(FileNotFoundError):
+            self.load("Dangling")
 
 
 class LoadTests(unittest.TestCase):
@@ -428,7 +396,6 @@ class LoadTests(unittest.TestCase):
                 FootprintLibrary(path)
             with self.assertRaises(NotADirectoryError):
                 FootprintLibrary.load(root / "Missing.pretty")
-            self.assertIsInstance(library.footprint("R_0603"), Footprint)
 
 
 if __name__ == "__main__":

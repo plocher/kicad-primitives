@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from kicad_primitives.footprints import (
     AmbiguousFootprintAttributeError,
+    Footprint,
     FootprintLibrary,
     UnsupportedOperationError,
 )
@@ -39,13 +40,16 @@ class PersistenceCase(unittest.TestCase):
         self.file = self.path / "R_0603.kicad_mod"
         self.original = self.file.read_bytes()
 
+    def load(self, name: str) -> Footprint:
+        return Footprint.load(self.path / f"{name}.kicad_mod")
+
     def listing(self) -> set[str]:
         return {p.name for p in self.path.iterdir()}
 
 
 class AttributeEditTests(PersistenceCase):
     def test_set_attribute_replaces_only_the_value_atom(self) -> None:
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         value = 'Résumé "quoted" \\ path\nline'
         footprint.set_attribute("Value", value)
         expected = self.original.replace(
@@ -56,7 +60,6 @@ class AttributeEditTests(PersistenceCase):
         self.assertEqual(footprint.to_bytes(), expected)
         self.assertEqual(footprint.attribute("Value").value, value)
         self.assertTrue(footprint.is_modified)
-        self.assertTrue(self.library.is_modified)
         self.assertEqual(self.file.read_bytes(), self.original)
         self.assertEqual(
             self.library.summary("R_0603").attribute("Value").value, "R_0603"
@@ -64,7 +67,7 @@ class AttributeEditTests(PersistenceCase):
         self.assertEqual(footprint.summary.attribute("Value").value, value)
 
     def test_equal_value_is_a_lexical_no_op(self) -> None:
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         footprint.set_attribute("value", "R_0603")
         footprint.set_attribute("KiLib_Generator", "SMD_2terminal_chip_molded")
         self.assertFalse(footprint.is_modified)
@@ -73,7 +76,7 @@ class AttributeEditTests(PersistenceCase):
         self.assertEqual(self.file.read_bytes(), self.original)
 
     def test_set_attribute_creates_a_missing_attribute_in_file_style(self) -> None:
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         footprint.set_attribute("MPN", "RC0603FR-0710KL")
         inserted = (
             b'\n\t(property "MPN" "RC0603FR-0710KL"\n'
@@ -98,7 +101,7 @@ class AttributeEditTests(PersistenceCase):
         self.assertEqual([a.name for a in footprint.attributes][-1], "MPN")
 
     def test_add_and_delete_attribute_are_exact_deltas(self) -> None:
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         with self.assertRaises(UnsupportedOperationError):
             footprint.add_attribute("Value", "dup")
         with self.assertRaises(UnsupportedOperationError):
@@ -121,7 +124,7 @@ class AttributeEditTests(PersistenceCase):
             b' (property "Reference" "REF**" (at 0 0 0)))'
         )
         (self.path / "Compact.kicad_mod").write_bytes(compact)
-        footprint = self.library.footprint("Compact")
+        footprint = self.load("Compact")
         footprint.set_attribute("Note", "n")
         self.assertEqual(
             footprint.to_bytes(),
@@ -145,10 +148,10 @@ class AttributeEditTests(PersistenceCase):
                 marker, b'\t(property "value" "again" (at 0 0 0))\n' + marker, 1
             )
         )
-        twice_fp = self.library.footprint("Twice")
+        twice_fp = self.load("Twice")
         with self.assertRaises(AmbiguousFootprintAttributeError):
             twice_fp.set_attribute("Value", "x")
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         for action, error in (
             (lambda: footprint.set_attribute("", "x"), ValueError),
             (lambda: footprint.set_attribute("Value", "a\x00b"), ValueError),
@@ -161,7 +164,7 @@ class AttributeEditTests(PersistenceCase):
         self.assertFalse(footprint.is_modified)
 
     def test_unsupported_formats_refuse_edits_validate_and_writes(self) -> None:
-        legacy = self.library.footprint("Legacy")
+        legacy = self.load("Legacy")
         raw = legacy.to_bytes()
         for action in (
             lambda: legacy.set_attribute("Value", "x"),
@@ -181,7 +184,7 @@ class AttributeEditTests(PersistenceCase):
 
 class SaveTests(PersistenceCase):
     def test_validate_reports_without_writing(self) -> None:
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         footprint.set_attribute("Value", "pending")
         footprint.validate()
         footprint.validate(self.path / "Elsewhere.kicad_mod")
@@ -199,13 +202,12 @@ class SaveTests(PersistenceCase):
 
     def test_save_writes_exactly_the_preview_and_clears_the_mark(self) -> None:
         self.file.chmod(0o640)
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         footprint.set_attribute("Value", "saved")
         pending = footprint.to_bytes()
         footprint.save()
         self.assertEqual(self.file.read_bytes(), pending)
         self.assertFalse(footprint.is_modified)
-        self.assertFalse(self.library.is_modified)
         self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o640)
         self.assertEqual(self.listing(), {p.name for p in FIXTURE.iterdir()})
         self.assertFalse(self.file.with_suffix(".bak").exists())
@@ -222,7 +224,7 @@ class SaveTests(PersistenceCase):
         self.assertEqual(self.file.read_bytes(), pending)
 
     def test_bare_save_writes_over_an_external_change(self) -> None:
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         footprint.set_attribute("Value", "mine")
         self.assertFalse(footprint.changed_on_disk())
         foreign = self.original.replace(b'(tags "resistor 0603")', b'(tags "theirs")')
@@ -240,7 +242,7 @@ class SaveTests(PersistenceCase):
 
     def test_deleted_file_is_written_again_with_its_old_mode(self) -> None:
         self.file.chmod(0o640)
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         footprint.set_attribute("Value", "mine")
         self.file.unlink()
         self.assertTrue(footprint.changed_on_disk())
@@ -249,7 +251,7 @@ class SaveTests(PersistenceCase):
         self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o640)
 
     def test_failed_write_leaves_original_and_no_stray_files(self) -> None:
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         footprint.set_attribute("Value", "pending")
         pending = footprint.to_bytes()
         for target in ("os.replace", "os.fsync"):
@@ -271,7 +273,7 @@ class SaveTests(PersistenceCase):
         link = self.path / "Link.kicad_mod"
         link.symlink_to(self.file)
         self.library.refresh()
-        linked = self.library.footprint("Link")
+        linked = self.load("Link")
         linked.set_attribute("Value", "x")
         with self.assertRaises(UnsupportedOperationError):
             linked.validate()
@@ -280,7 +282,7 @@ class SaveTests(PersistenceCase):
         self.assertEqual(self.file.read_bytes(), self.original)
         self.file.chmod(0o444)
         self.addCleanup(self.file.chmod, 0o644)
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         footprint.set_attribute("Value", "x")
         with self.assertRaises(PermissionError):
             footprint.validate()
@@ -294,7 +296,7 @@ class SaveTests(PersistenceCase):
     def test_crlf_source_keeps_its_line_endings_through_edits(self) -> None:
         crlf = self.original.replace(b"\n", b"\r\n")
         (self.path / "Crlf.kicad_mod").write_bytes(crlf)
-        footprint = self.library.footprint("Crlf")
+        footprint = self.load("Crlf")
         footprint.set_attribute("Value", "crlf")
         footprint.set_attribute("MPN", "X")
         rendered = footprint.to_bytes()
@@ -317,7 +319,7 @@ class SaveAsTests(PersistenceCase):
         # Owner decision (#90): save-as writes and rebinds only. Library
         # membership is level-1 work (#92).
         self.file.chmod(0o640)
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         footprint.set_attribute("Value", "forked")
         destination = self.path / "R_0603_Fork.kicad_mod"
         footprint.save_as(destination)
@@ -338,14 +340,8 @@ class SaveAsTests(PersistenceCase):
         self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o640)
         self.assertFalse(footprint.is_modified)
         self.assertFalse(hasattr(footprint, "library"))
-        # Released from the library's live set under its old name.
-        self.assertEqual(self.library.footprints, ())
-        self.assertFalse(self.library.is_modified)
-        original = self.library.footprint("R_0603")
-        self.assertIsNot(original, footprint)
-        self.assertEqual(original.to_bytes(), self.original)
-        # A file in the directory reads from disk as a new object (until #92).
-        self.assertIsNot(self.library.footprint("R_0603_Fork"), footprint)
+        self.assertEqual(self.load("R_0603").to_bytes(), self.original)
+        self.assertIsNot(self.load("R_0603_Fork"), footprint)
         footprint.set_attribute("Value", "later")
         footprint.save()
         self.assertIn(b'"Value" "later"', destination.read_bytes())
@@ -359,7 +355,7 @@ class SaveAsTests(PersistenceCase):
         other_dir = self.real_root / "Other.pretty"
         other_dir.mkdir()
         other = FootprintLibrary.load(other_dir)
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         for destination in (
             self.real_root / "Elsewhere.kicad_mod",
             other_dir / "Moved.kicad_mod",
@@ -369,16 +365,13 @@ class SaveAsTests(PersistenceCase):
                 self.assertEqual(footprint.path, destination)
                 self.assertEqual(destination.read_bytes(), footprint.to_bytes())
                 self.assertEqual(footprint.declared_name, destination.stem)
-        self.assertEqual(self.library.footprints, ())
-        self.assertEqual(other.footprints, ())
         self.assertEqual(other.summaries, ())  # its cache sees it after refresh
         other.refresh()
         self.assertEqual([s.name for s in other.summaries], ["Moved"])
-        self.assertIsNot(other.footprint("Moved"), footprint)
         self.assertEqual(self.file.read_bytes(), self.original)
 
     def test_save_as_refuses_unsafe_destinations_and_keeps_identity(self) -> None:
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         footprint.set_attribute("Value", "pending")
         pending = footprint.to_bytes()
         linked_parent = self.real_root / "linked"
@@ -416,24 +409,26 @@ class SaveAsTests(PersistenceCase):
 
 class NoCloseTests(PersistenceCase):
     def test_models_have_no_close_and_unsaved_edits_stay_in_memory(self) -> None:
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         footprint.set_attribute("Value", "unsaved")
         for owner in (footprint, self.library):
             for name in ("close", "discard", "is_closed", "on_close", "__enter__"):
                 with self.subTest(owner=type(owner).__name__, name=name):
                     self.assertFalse(hasattr(owner, name))
         self.assertEqual(self.file.read_bytes(), self.original)
-        fresh = FootprintLibrary.load(self.path)
-        self.assertEqual(fresh.footprint("R_0603").to_bytes(), self.original)
+        self.assertEqual(self.load("R_0603").to_bytes(), self.original)
 
     def test_no_temporary_files_survive_any_path(self) -> None:
-        footprint = self.library.footprint("R_0603")
+        footprint = self.load("R_0603")
         footprint.set_attribute("Value", "x")
         footprint.save()
-        self.library.create("New")
-        self.library.copy("New", "New2")
-        self.library.rename("New2", "New3")
-        self.library.delete("New3")
+        Footprint.empty(self.path / "New.kicad_mod").save_as(
+            self.path / "New.kicad_mod"
+        )
+        Footprint.load(self.path / "New.kicad_mod").save_as(
+            self.path / "New2.kicad_mod"
+        )
+        self.library.delete("New2")
         names = {p.name for p in self.path.iterdir()}
         self.assertFalse({n for n in names if n.startswith(".") or n.endswith(".tmp")})
         self.assertEqual(names, {p.name for p in FIXTURE.iterdir()} | {"New.kicad_mod"})

@@ -11,7 +11,7 @@ from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from kicad_primitives.footprints import FootprintLibrary
+from kicad_primitives.footprints import Footprint, FootprintLibrary
 from kicad_primitives.netlist import Netlist
 from kicad_primitives.schematics import SheetFile
 from kicad_primitives.symbols import SymbolLibrary
@@ -51,6 +51,7 @@ class ModelLoadTests(unittest.TestCase):
         self.loaders = {
             SymbolLibrary: self.symbols,
             FootprintLibrary: self.pretty,
+            Footprint: self.pretty / "R.kicad_mod",
             LibraryTable: self.table,
             SheetFile: self.sheet,
             Netlist: FIXTURES / "minimal_plant.net",
@@ -73,18 +74,15 @@ class ModelLoadTests(unittest.TestCase):
         first.symbol("A").set_attribute("Note", "pending")
         self.assertEqual(second.symbol("A").attribute("Note").value, "old")
         self.assertFalse(second.is_modified)
-        library = FootprintLibrary.load(self.pretty)
-        other = FootprintLibrary.load(self.pretty)
-        library.footprint("R").set_attribute("Note", "pending")
-        self.assertIsNot(other.footprint("R"), library.footprint("R"))
+        footprint = Footprint.load(self.pretty / "R.kicad_mod")
+        other = Footprint.load(self.pretty / "R.kicad_mod")
+        footprint.set_attribute("Note", "pending")
         self.assertFalse(other.is_modified)
         table = LibraryTable.load(self.table)
         LibraryTable.load(self.table).add_entry("Other", "/x.kicad_sym")
         self.assertEqual([e.nickname for e in table.entries], ["Parts"])
 
     def test_a_part_reached_twice_inside_one_model_is_the_same_object(self) -> None:
-        library = FootprintLibrary.load(self.pretty)
-        self.assertIs(library.footprint("R"), library.footprint("R"))
         symbols = SymbolLibrary.load(self.symbols)
         self.assertIs(symbols.symbol("A"), symbols.symbol("A"))
 
