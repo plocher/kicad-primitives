@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Split the footprint models by level (#100). Breaking, pre-1.0:
+  - Add `Footprint.load(path)`: one `.kicad_mod` file as a level-0 model, a new independent model on every call.
+  - `FootprintLibrary` is now the directory's table of contents only: `load(path)`, `path`, `name`, `summaries`, `summary(name)`, `failures`, `refresh()`, and `delete(name)`.
+  - Remove the level-1 membership from `FootprintLibrary`: `footprint(name)`, `footprints`, `is_modified`, the live-footprint cache, and the live-handle updates on rename and delete. Remove `create`, `copy`, `copy_from`, and `rename`; they are now sequences of level-0 calls (create: `Footprint.empty(p).save_as(p)`; copy: `Footprint.load(a).save_as(b)`; rename: load, `save_as`, then `library.delete(old)`). #92 decides which return as level-1 conveniences.
+  - Remove `FootprintLifecycleError`: no level-0 call makes a stale footprint. `library.delete(name)` removes the file only; a loaded model of it reports `changed_on_disk()`.
+  (`docs/footprint-libraries.md`)
+
 - Split the configuration directory into level-0 pieces and a level-1 combination (#99). Breaking, pre-1.0:
   - Remove `kicad_primitives.settings.find_config_dir()` (no alias).
   - Add level-0 pieces to `kicad_primitives.settings`: `config_home_hint()`, `default_config_base()` (Linux now honors `XDG_CONFIG_HOME`), `versioned_config_dirs(base)`, `installed_kicad_version(kicad_cli=None)` (runs `kicad-cli --version`, returns `major.minor`), and `TARGET_KICAD_VERSION = "10.0"`. Add `KicadVersionError`; re-export `KicadCliNotFoundError`.

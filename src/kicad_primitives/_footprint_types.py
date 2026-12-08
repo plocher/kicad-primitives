@@ -29,10 +29,6 @@ class AmbiguousFootprintAttributeError(FootprintLibraryError, ValueError):
     """More than one attribute matches the requested identity."""
 
 
-class FootprintLifecycleError(FootprintLibraryError, RuntimeError):
-    """A footprint was deleted from its library directory."""
-
-
 @dataclass(frozen=True)
 class FootprintAttribute:
     """One ``(property …)`` on a footprint: a named text value."""
@@ -190,7 +186,6 @@ __all__ = [
     "FootprintAttribute",
     "FootprintFailure",
     "FootprintLibraryError",
-    "FootprintLifecycleError",
     "FootprintSummary",
     "InvalidFootprintError",
     "Pad",
