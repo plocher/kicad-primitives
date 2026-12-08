@@ -260,6 +260,7 @@ This does not authorize parallel decision-making or reopen the one-at-a-time hum
   piece moves here, its old home becomes a consumer or is deleted, never a second copy.
    - **Debt is not policy.** A shortcut copied from a source repo is debt to be named and addressed, not a
   convention to be followed.
+   - **Fix now, not later.** A problem found while working a PR is fixed in that PR, not recorded as debt for a later ticket. Deliberate owner decisions to defer (a backlog ticket, an accepted interim gap) are not debt.
 - **Conventional Commits** with scopes (`feat(text)`, `fix(cli)`, `docs:`), a "Verified:"
   section in the body, feature branches and PRs; the owner merges.
 - Keep review and design notes in `docs/review/`; move superseded material to `docs/archive/`
