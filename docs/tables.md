@@ -4,7 +4,7 @@
 
 [ADR 0008](adr/0008-artifact-objects-and-explicit-persistence.md) requires in-memory edits and explicit persistence.
 Physical `LibraryTable` artifacts now own buffered source and editable `TableEntry` objects.
-Edits do not write files. Clients choose save, save as, close (saves pending changes), or terminal discard.
+Edits do not write files. Clients choose save or save as; a model has no close or discard ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D6).
 `save()` checks nothing; `changed_on_disk()` and `validate()` are separate calls ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md)).
 
 `kicad_primitives.tables.LibraryTables` discovers, reads, resolves, and edits
@@ -20,8 +20,9 @@ remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** config-home discovery; read and resolve global and project symbol and footprint tables; `${VAR}` expansion; nested `Table` rows; project shadowing; `find_libraries` under explicit roots; `portable_uri` spelling; `add_entry`, `rename`, `set_uri`, and `delete` on physical tables; `validate()`, `changed_on_disk()`, bare `save()`, `save_as()`, `discard()`, and `close()`.
+- **Supported:** config-home discovery; read and resolve global and project symbol and footprint tables; `${VAR}` expansion; nested `Table` rows; project shadowing; `find_libraries` under explicit roots; `portable_uri` spelling; `add_entry`, `rename`, `set_uri`, and `delete` on physical tables; `validate()`, `changed_on_disk()`, bare `save()`, and `save_as()`; level-0 `LibraryTable.load(path)` of one table file.
 - **Defined, explicit failure:** ambiguous direct nicknames on an editing target; duplicate add or rename targets; links, multiply linked files, and files with no write permission bits on save.
+- **Interim gap until #92:** on a table from `LibraryTable.load(path)`, `entry.resolved_path` and `entry.included_table` raise `LibraryTablesError`; resolve through `LibraryTables`.
 - **Stored, not interpreted:** remote and plugin library types keep their rows, but resolution treats `uri` as a filesystem path.
 - **Deferred past 1.0:** `design_block_lib_table` as a product API; remote and plugin resolution; multi-file table transactions.
 
@@ -117,7 +118,31 @@ for path in found:
 
 `portable_uri(path)` returns the spelling a table row would use: `${KIPRJMOD}/…` when the path is under the project directory, otherwise the longest matching absolute path variable from `path_variables` (equal values prefer a versioned `KICADn_*` name, then the alphabetically first), otherwise the absolute path. URIs use `/`. It chooses a spelling, not a nickname; registration stays `add_entry(nickname, uri)` and there is no `add_library` helper.
 
-`SymbolLibrary.open` and `FootprintLibrary.open` accept a registered nickname with an optional `tables=` context; see [symbol-libraries.md](symbol-libraries.md) and [footprint-libraries.md](footprint-libraries.md).
+`SymbolLibrary.load(path)` and `FootprintLibrary.load(path)` take a path only. To load a library by nickname until library collections land (#92), resolve the path here, then load it:
+
+```python
+from kicad_primitives.symbols import SymbolLibrary
+
+device = SymbolLibrary.load(tables.resolve("Device", library_type="symbol").resolved_path)
+```
+
+See [symbol-libraries.md](symbol-libraries.md) and [footprint-libraries.md](footprint-libraries.md).
+
+### Load one table file
+
+```python
+from kicad_primitives.tables import LibraryTable
+
+table = LibraryTable.load("/path/to/board/sym-lib-table")
+print(table.library_type, table.scope)   # "symbol", None
+for entry in table.entries:
+    print(entry.nickname, entry.uri)
+table.add_entry("Local", "${KIPRJMOD}/Local.kicad_sym")
+table.save()
+```
+
+`LibraryTable.load(path)` reads one table file into a new, independent model ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) level 0). Every call returns a new object. The library type comes from the file's root (`sym_lib_table` or `fp_lib_table`). A missing file raises `FileNotFoundError`; a file that is not a table raises `InvalidLibraryTableError`. An empty model of a missing file is later work (#91).
+A loaded table has no `scope` (`None`) and no path variables or base directory. Its edits, `save()`, `save_as()`, `validate()`, and `changed_on_disk()` work as below. `entry.resolved_path` on any row, and `entry.included_table` on a `Table` row, raise `LibraryTablesError` until #92; resolve through `LibraryTables`. Relative URIs are never resolved against the table's own directory (KiCad uses the project directory or the working directory).
 
 ### Select and edit physical tables
 `table(library_type, scope)` returns a stable physical primary artifact.
@@ -137,8 +162,7 @@ table.validate()          # Optional: the pending source is a valid table.
 table.changed_on_disk()   # Optional: True when the file changed since it was read.
 table.save()              # Persist this physical file only. Checks nothing.
 entry.delete()            # Pending removal. This handle becomes stale.
-table.discard()           # Terminal exit. Pending removal is not written.
-table.close()             # Idempotent after discard.
+# Not saving again is how to drop the pending removal.
 ```
 
 `add_entry` buffers a new direct row and returns its live handle.
@@ -154,23 +178,17 @@ An explicit `save()` creates the file. It does not check whether another writer 
 For a nested `Table` row, `entry.included_table` returns its physical artifact through the same context.
 For a leaf, it returns `None`.
 Pending changes in a nested physical table affect this context's `libraries()` and `resolve()` results.
-Each nested artifact saves or discards independently. Saving a root does not save its includes.
-The context retains opened table snapshots. Open a new context to read external changes.
+Each nested artifact saves independently. Saving a root does not save its includes.
+The context retains the table snapshots it read. Open a new context to read external changes.
 
-### Persistence and terminal exit
-Each physical table has `path`, `to_bytes()`, `is_modified`, `changed_on_disk()`, `validate()`, `save()`, `save_as(path)`, `discard()`, and `close()`.
+### Persistence
+Each physical table has `path`, `to_bytes()`, `is_modified`, `changed_on_disk()`, `validate()`, `save()`, and `save_as(path)`.
 `is_modified` is a flag that edits set (ADR 0009). An edit back to the original content leaves it set.
-The table keeps a fingerprint (size, stat stamp, and content hash) of what it read or last wrote, not a copy of the bytes. `changed_on_disk()` stats first and hashes only when the size matches but the stamp does not. A missing file counts as changed. For a table that did not exist when opened, only a file that now exists counts as changed.
+The table keeps a fingerprint (size, stat stamp, and content hash) of what it read or last wrote, not a copy of the bytes. `changed_on_disk()` stats first and hashes only when the size matches but the stamp does not. A missing file counts as changed. For a table that did not exist when read, only a file that now exists counts as changed.
 `table_path(type, scope)` reports the discovered primary location. `table.path` reports that artifact's current destination.
 `tables.is_modified` aggregates pending state from open physical artifacts, not files that the context has never opened.
 
-`close()` on a clean table writes nothing. A missing table that was never edited is not created.
-`close()` on a dirty table runs the bare `save()`, then exits.
-If that save fails, `close()` raises and the table stays open with its pending changes.
-`discard()` is terminal exit without writing, not rollback or reload.
-Close and discard invalidate the artifact's editable entries. A later `close()` is harmless.
-A `with` block closes on normal exit and discards on an exception.
-Mutations, discard, and finalizers never write.
+A table has no `close()`, `discard()`, or `with` support (ADR 0010 D6). A missing table that is never saved is never created. To drop pending edits, drop the model (or the `LibraryTables` context). Mutations and finalizers never write.
 
 Every `save()` replaces the whole file atomically with `to_bytes()` and checks nothing (ADR 0010 D3). A table with no edits writes the same bytes.
 It runs no `validate()` and does not compare the disk file with the file that was read, so a change that another writer made after the read is replaced. A deleted table is written again.
@@ -184,7 +202,7 @@ It leaves the original bytes and permissions unchanged and preserves the source 
 Read-only sources and readable linked sources can be copied because save-as does not overwrite them.
 Save-as does not compare the source with the fingerprint; use `changed_on_disk()` for that.
 Failures retain the prior path, pending source, and fingerprint for inspection or retry.
-Table `revert()` belongs to [#78](https://github.com/plocher/kicad-primitives/issues/78) (ADR 0011 D6).
+Table `revert()` is deferred (ADR 0010 D7); load a new model to read the file again.
 Global and project tables can have the same basename. There is no combined context save-as layout.
 
 ## Limits
@@ -202,8 +220,8 @@ Global and project tables can have the same basename. There is no combined conte
 - `InvalidLibraryTableError`: unreadable or malformed table structure.
 - `MissingLibraryError`: nickname not found for direct selection or resolution.
 - `AmbiguousLibraryError`: repeated direct nickname on an editing target. Effective resolution still takes the last winning leaf.
-- `LibraryTableLifecycleError`: closed or discarded artifact, or stale entry.
-- `LibraryTablesError`: shared base.
+- `LibraryTableLifecycleError`: a stale entry whose row was deleted.
+- `LibraryTablesError`: shared base; also raised by `resolved_path` and `included_table` on a table loaded alone.
 - Ordinary `ValueError` for empty nicknames/URIs and duplicate add/rename targets.
 - Ordinary `OSError` subclasses for filesystem failures.
 
@@ -211,7 +229,7 @@ Global and project tables can have the same basename. There is no combined conte
 
 Donor gates from EagleLib2KiCad environment tests plus nested-table and
 project-shadow cases live in
-`tests/functional/test_library_tables.py`. Discovery and portable-URI gates
+`tests/functional/test_library_tables.py`. `LibraryTable.load` gates are in `tests/functional/test_model_load.py`. Discovery and portable-URI gates
 are in `tests/functional/test_library_discovery.py`.
 
 ```bash

@@ -61,9 +61,8 @@ def main() -> None:
         assert schematic.symbol("R3") is placed
         assert schematic.embedded_symbol("SPCoast:R") is handle
         assert not project.is_modified
-        inode = schematic.path.stat().st_ino
-        schematic.save()
-        assert schematic.path.stat().st_ino == inode
+        schematic.save()  # A bare save always writes (#89); the bytes stay the same.
+        assert schematic.path.read_bytes() == expected_source
         print(
             "Native update_from_library passed: exact cache/complement, three placements, six output/input-to-passive pin effects, library edits after update ignored, plain save."
         )

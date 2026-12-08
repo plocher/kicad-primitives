@@ -25,7 +25,7 @@ The 1.0 surface is:
 - **Supported — compare:** `before == after` on two `Netlist` values
   compares electrical content (ADR 0011 D9). `connectivity_sets()` shows
   differences.
-- **Supported — exchange:** `Netlist.open`, `export_netlist`, and
+- **Supported — exchange:** `Netlist.load`, `export_netlist`, and
   `obtain_netlist` for explicit `.kicad_sch` or `.net` paths.
 - **Not offered — document-only obtain:** a single child sheet is not a
   complete design. Use `Project.netlist()`. No document method exists.
@@ -59,7 +59,7 @@ Locked projects and read-only original files remain obtainable.
 It holds the project file, the SHA-256 of the captured project settings, and
 one `SnapshotDocument` per hierarchy document: original path, SHA-256 of the
 exported content, and pending-change state. Compare these hashes with current
-content to judge freshness. File-based `Netlist.open` and `obtain_netlist`
+content to judge freshness. File-based `Netlist.load` and `obtain_netlist`
 results have `provenance=None`.
 
 `Netlist.path` and `Netlist.source` name the deleted temporary export and
@@ -79,7 +79,7 @@ become an empty netlist.
 ```python
 from kicad_primitives.netlist import Netlist
 
-netlist = Netlist.open("/path/to/design.net")
+netlist = Netlist.load("/path/to/design.net")
 print(netlist.source, netlist.version)
 print(netlist.component("R1").lib_id, netlist.component("R1").value)
 print(netlist.net("/GND").nodes)
@@ -87,7 +87,7 @@ for name, path in netlist.sheet_files.items():
     print(name, path)
 ```
 
-`Netlist.open` needs no KiCad install. It requires a file whose root is
+`Netlist.load` needs no KiCad install. It requires a file whose root is
 `(export …)`.
 
 ## Compare netlists
@@ -110,8 +110,8 @@ connectivity check: the package does not predict or excuse electrical changes.
 ```python
 from kicad_primitives.netlist import connectivity_sets
 
-before = connectivity_sets(Netlist.open("before.net"))
-after = connectivity_sets(Netlist.open("after.net"))
+before = connectivity_sets(Netlist.load("before.net"))
+after = connectivity_sets(Netlist.load("after.net"))
 assert before == after  # same (ref, pin) partitions; names ignored
 ```
 

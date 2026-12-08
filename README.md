@@ -68,11 +68,11 @@ Exact ranges belong in the donor migration PR. No jBOM (or other donor) version 
 ## Scope and implementation status
 
 The package supplies KiCad artifact objects and capabilities, not client application workflows.
-Clients select objects, inspect and edit them, then decide whether to save, save as, or discard.
+Clients load a model, select objects, inspect and edit them, then decide whether to save or save as. A model has no close; a dropped model loses its unsaved edits ([ADR 0010](docs/adr/0010-load-save-locks-and-three-levels.md)).
 Edits belong on the relevant objects. Source persistence is explicit.
 [ADR 0008](docs/adr/0008-artifact-objects-and-explicit-persistence.md) records this package-wide direction and the current implementation gaps.
 Schematics support pending-change observation and explicit same-location saves.
-Save-as relocation and general close/discard/session interfaces remain later work.
+Locks (`open` and `close` on a project) and the level-1 `KiCad` root remain later work.
 
 The accepted functional TOC includes projects, schematics, PCBs, symbol libraries, footprint libraries, library resolution, and connectivity.
 This is intended scope, not a list of shipped capabilities.

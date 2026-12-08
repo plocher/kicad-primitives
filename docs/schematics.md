@@ -15,7 +15,7 @@ Symbol **flags** control behavior, such as DNP and exclusion from BOM or simulat
 
 [ADR 0011](adr/0011-schematic-document-model-save-and-revert.md) defines two layers here:
 
-- **Layer 0:** `SheetFile` is one file with the lifecycle open, read, modify, save, revert, discard, and close. `validate()` and `changed_on_disk()` are separate calls; `save()` checks nothing ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md)). It knows nothing about the hierarchy, so it cannot keep a parent sheet symbol's pins matched with its hierarchical labels.
+- **Layer 0:** `SheetFile` is one file: load, read, modify, save, and revert. It has no close, discard, or `with` ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D6). `validate()` and `changed_on_disk()` are separate calls; `save()` checks nothing ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md)). It knows nothing about the hierarchy, so it cannot keep a parent sheet symbol's pins matched with its hierarchical labels.
 - **Layer 1:** `Schematic` joins the sheet files of a project. Its `save()` writes every sheet file with the bare sheet-file saves and reports failures as below. Its `revert()` reloads the whole hierarchy.
 
 Placed symbols support localized attribute edits in memory. Embedded definitions can be replaced from a library.
@@ -24,8 +24,8 @@ No save runs KiCad, makes a backup, checks a lock, or verifies connectivity. A c
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** `Project.schematic()`; `Schematic.files`, `root_files`, `file(path)`, `save()`, `validate()`, `revert()`; `SheetFile.open()`, `changed_on_disk()`, and its lifecycle; merged placed-symbol read; title block; geometry and electrical-structure read; `PlacedSymbol.set_attribute` and custom `delete_attribute`; `EmbeddedSymbol.update_from_library`; project-scope ERC and SVG export.
-- **Defined, explicit failure:** a differing Reference (reference annotation); flag names; mandatory-attribute deletion; power-symbol Value changes; document-only `SheetFile.erc()`; edits to formats other than `20260306`; inherited or structurally different library definitions in `update_from_library`; `close()` or `discard()` on one project-owned sheet file ([#78](https://github.com/plocher/kicad-primitives/issues/78)).
+- **Supported:** `Project.schematic()`; `Schematic.files`, `root_files`, `file(path)`, `save()`, `validate()`, `revert()`; `SheetFile.load(path)`, `changed_on_disk()`, `save()`, `validate()`, and `revert()`; merged placed-symbol read; title block; geometry and electrical-structure read; `PlacedSymbol.set_attribute` and custom `delete_attribute`; `EmbeddedSymbol.update_from_library`; project-scope ERC and SVG export.
+- **Defined, explicit failure:** a differing Reference (reference annotation); flag names; mandatory-attribute deletion; power-symbol Value changes; document-only `SheetFile.erc()`; edits to formats other than `20260306`; inherited or structurally different library definitions in `update_from_library`.
 - **Deferred:** sheet instances, per-instance data, and sheet-symbol edits (#79); reference annotation and flag editing; geometry editing; SVG plot options.
 
 ## Open
@@ -41,7 +41,7 @@ for sheet_file in schematic.files:       # each tree depth-first, roots first
 root = schematic.root_files[0]
 child = schematic.file("/path/to/board/sub/child.kicad_sch")  # KeyError for outsiders
 
-one = SheetFile.open("/path/to/any.kicad_sch")  # layer 0, outside a project
+one = SheetFile.load("/path/to/any.kicad_sch")  # level 0, outside a project
 ```
 
 `Project.schematic()` loads every sheet file reachable from the root sheet files.
@@ -49,6 +49,7 @@ A file that several sheet symbols use loads once, as one `SheetFile`.
 Each `Sheetfile` resolves relative to its parent sheet's directory.
 A missing sheet file raises `InvalidSchematicError`. A cycle or a `${...}` Sheetfile raises `UnsupportedSchematicOperationError`.
 Repeated access returns the same objects. Retained handles observe pending edits.
+`SheetFile.load(path)` reads one file into a new, independent model on every call. Two loads of one file are two models; a project-held sheet file is not shared with a sheet file that a client loads itself.
 
 ## Placed symbols
 
@@ -139,12 +140,12 @@ for definition in root.embedded_symbols:
     print(definition.lib_id)
 
 embedded = root.embedded_symbol("Device:R")
-library = SymbolLibrary.open("/path/to/Device.kicad_sym")
+library = SymbolLibrary.load("/path/to/Device.kicad_sym")
 embedded.update_from_library(library, "R")
 preview = root.to_bytes()
 ```
 
-Clients select the embedded definition and the opened library. [Library tables](tables.md) can locate it.
+Clients select the embedded definition and the loaded library. [Library tables](tables.md) can locate it.
 The package does not select libraries or synchronize the whole cache.
 `embedded_symbols` follows source order with stable handles. `embedded_symbol(lib_id)` raises `KeyError` for a missing identity.
 Missing or duplicate cache containers and duplicate identities fail explicitly.
@@ -208,11 +209,10 @@ Placed-symbol and embedded-symbol handles taken before the revert become stale: 
 Revert reads the disk, so it can fail: a missing file or a fingerprint mismatch raises `SchematicConflictError` and changes nothing.
 `Schematic.revert()` checks every sheet file first, then reloads each one and walks the trees again.
 
-## Close and discard
+## No close
 
-A standalone `SheetFile` has `close()` (save when changed, then end), `discard()` (end without writing), and `with` support.
-A project-owned sheet file ends with its project. Its own `close()` and `discard()` raise `UnsupportedSchematicOperationError` until #78 decides.
-Use `project.close()` or `project.discard()` ([projects.md](projects.md#close-discard-and-with)).
+A `SheetFile` has no `close()`, `discard()`, or `with` support ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D6). To keep edits, call `save()`. To drop them, drop the model or call `revert()`.
+Until `Project.load` replaces `Project.open` (#93), a project-held sheet file follows its project: after `project.close()` or `project.discard()` its operations raise `ProjectLifecycleError` ([projects.md](projects.md#close-discard-and-with)).
 
 ## Title block
 
@@ -376,9 +376,8 @@ A nonzero exit, no SVG output, or an omitted proved sheet raises `SchematicSvgEr
 - `UnsupportedSchematicOperationError`: unsupported format, identity, edit, hierarchy, or staging case; stale handles.
 - `SchematicConflictError`: on `revert()` or a project save-as, the disk file is not the file that was read, or it is missing. `save()` does not raise it.
 - `SchematicSaveError`: `Schematic.save()` did not write every sheet file, or `validate()` did not pass every changed sheet file; see `results`.
-- `SchematicLifecycleError`: a closed or discarded standalone sheet file.
-- `ProjectLifecycleError`: the owning project exited.
-- Library lookup and lifecycle errors propagate from `update_from_library`.
+- `ProjectLifecycleError`: the owning project exited (until #93).
+- Library lookup errors propagate from `update_from_library`.
 - `ErcAcquisitionError`, `ErcContextError`, `SchematicSvgError`: ERC or SVG acquisition failed.
 - `KicadCliNotFoundError` and ordinary filesystem errors propagate.
 
@@ -386,7 +385,7 @@ A nonzero exit, no SVG output, or an omitted proved sheet raises `SchematicSvgEr
 
 Donor gates from jBOM schematic/title-block tests and Subdivision placement fields: `tests/functional/test_schematic_placed_symbols.py`.
 Geometry: `test_schematic_geometry.py`. Edits: `test_schematic_editing.py` and `test_schematic_attribute_deletion.py` (jBOM alias normalization as client code).
-Layer-0 lifecycle: `test_sheet_file_lifecycle.py`. Layer-1 save and failure reporting: `test_schematic_persistence.py`. Revert and `on_close`: `test_project_lifecycle.py`.
+Level-0 model: `test_sheet_file_lifecycle.py` and `test_model_load.py`. Layer-1 save and failure reporting: `test_schematic_persistence.py`. Revert and `on_close`: `test_project_lifecycle.py`.
 Library updates: `test_schematic_restore.py`. ERC: `test_schematic_erc.py`. SVG: `test_schematic_svg_export.py`.
 Fixture provenance is in `tests/fixtures/schematics/*/PROVENANCE.txt`. These tests need no KiCad installation.
 
