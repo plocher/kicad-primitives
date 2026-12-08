@@ -8,7 +8,7 @@
   - Remove the process-wide open registry.
   - Remove `close()`, `discard()`, `is_closed`, and `with` support from `SymbolLibrary`, `FootprintLibrary`, `Footprint`, `LibraryTable`, and `SheetFile`, and remove `FootprintLibrary` `on_close` and `kicad_primitives.footprints.OnClose`. Remove the now unused `LibraryLifecycleError`, `SchematicLifecycleError`, and `FootprintConflictError`, and the `UnsupportedSchematicOperationError` on a close or discard of one project-held sheet file. A project-held sheet file still follows `Project.close()`/`discard()` until #93.
   - Inside one model, a part reached twice is the same object (ADR 0010 D4): `FootprintLibrary.footprint(name)` returns one live footprint per library model.
-  - `Footprint.save_as(path)` loses `overwrite=` and refuses an existing destination, like the other single-file save-as calls. A destination in the footprint's own library directory keeps it in that library model; any other destination detaches it (`library` is `None`). Another loaded library model is no longer joined.
+  - `Footprint.save_as(path)` loses `overwrite=` and refuses an existing destination, like the other single-file save-as calls. It writes and rebinds only, with no library membership logic (owner, #90; membership moves to #92): the footprint leaves the live set of the library it was reached through, and no library model is joined. The public `Footprint.library` property is removed.
   - `FootprintLibrary.rename` no longer refuses a live footprint whose file changed on disk; `Footprint.changed_on_disk()` is the separate check.
   (`docs/symbol-libraries.md`, `docs/footprint-libraries.md`, `docs/tables.md`, `docs/schematics.md`, `docs/netlist.md`, `docs/projects.md`)
 

@@ -16,7 +16,6 @@ from unittest.mock import patch
 from kicad_primitives.footprints import (
     AmbiguousFootprintAttributeError,
     FootprintLibrary,
-    FootprintLifecycleError,
     UnsupportedOperationError,
 )
 
@@ -312,7 +311,11 @@ class SaveTests(PersistenceCase):
 
 
 class SaveAsTests(PersistenceCase):
-    def test_save_as_inside_the_library_rebinds_and_joins_the_library(self) -> None:
+    def test_save_as_writes_and_rebinds_and_makes_no_membership_decision(
+        self,
+    ) -> None:
+        # Owner decision (#90): save-as writes and rebinds only. Library
+        # membership is level-1 work (#92).
         self.file.chmod(0o640)
         footprint = self.library.footprint("R_0603")
         footprint.set_attribute("Value", "forked")
@@ -334,38 +337,44 @@ class SaveAsTests(PersistenceCase):
         self.assertEqual(self.file.read_bytes(), self.original)
         self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o640)
         self.assertFalse(footprint.is_modified)
-        self.assertIs(self.library.footprint("R_0603_Fork"), footprint)
-        self.assertIs(footprint.library, self.library)
-        self.assertIn("R_0603_Fork", [s.name for s in self.library.summaries])
-        self.assertEqual(self.library.footprints, (footprint,))
-        sibling = self.library.footprint("R_0603")
-        self.assertIsNot(sibling, footprint)
-        self.file.unlink()
-        with self.assertRaises(FootprintLifecycleError):
-            footprint.save_as(self.file)  # the sibling holds that name
-        self.assertEqual(self.library.footprints, (sibling, footprint))
-        self.assertFalse(self.file.exists())
+        self.assertFalse(hasattr(footprint, "library"))
+        # Released from the library's live set under its old name.
+        self.assertEqual(self.library.footprints, ())
+        self.assertFalse(self.library.is_modified)
+        original = self.library.footprint("R_0603")
+        self.assertIsNot(original, footprint)
+        self.assertEqual(original.to_bytes(), self.original)
+        # A file in the directory reads from disk as a new object (until #92).
+        self.assertIsNot(self.library.footprint("R_0603_Fork"), footprint)
+        footprint.set_attribute("Value", "later")
+        footprint.save()
+        self.assertIn(b'"Value" "later"', destination.read_bytes())
+        self.assertEqual(self.file.read_bytes(), self.original)
         with self.assertRaises(FileExistsError):
             footprint.save_as(self.path / "Ganged_A1_B12.kicad_mod")
         with self.assertRaises(TypeError):
             footprint.save_as(self.file, overwrite=True)  # type: ignore[call-arg]
 
-    def test_save_as_outside_detaches_from_the_library(self) -> None:
+    def test_save_as_to_any_valid_directory_writes_there(self) -> None:
+        other_dir = self.real_root / "Other.pretty"
+        other_dir.mkdir()
+        other = FootprintLibrary.load(other_dir)
         footprint = self.library.footprint("R_0603")
-        elsewhere = self.real_root / "Elsewhere.kicad_mod"
-        footprint.save_as(elsewhere)
-        self.assertIsNone(footprint.library)
+        for destination in (
+            self.real_root / "Elsewhere.kicad_mod",
+            other_dir / "Moved.kicad_mod",
+        ):
+            with self.subTest(destination=destination):
+                footprint.save_as(destination)
+                self.assertEqual(footprint.path, destination)
+                self.assertEqual(destination.read_bytes(), footprint.to_bytes())
+                self.assertEqual(footprint.declared_name, destination.stem)
         self.assertEqual(self.library.footprints, ())
-        self.assertEqual(
-            elsewhere.read_bytes(),
-            self.original.replace(
-                b'(footprint "R_0603"', b'(footprint "Elsewhere"'
-            ).replace(b'(property "Value" "R_0603"', b'(property "Value" "Elsewhere"'),
-        )
-        self.assertEqual(footprint.declared_name, "Elsewhere")
-        footprint.set_attribute("Value", "detached")
-        footprint.save()
-        self.assertIn(b'"Value" "detached"', elsewhere.read_bytes())
+        self.assertEqual(other.footprints, ())
+        self.assertEqual(other.summaries, ())  # its cache sees it after refresh
+        other.refresh()
+        self.assertEqual([s.name for s in other.summaries], ["Moved"])
+        self.assertIsNot(other.footprint("Moved"), footprint)
         self.assertEqual(self.file.read_bytes(), self.original)
 
     def test_save_as_refuses_unsafe_destinations_and_keeps_identity(self) -> None:
@@ -403,21 +412,6 @@ class SaveAsTests(PersistenceCase):
         self.assertEqual(footprint.declared_name, "R_0603")
         self.assertFalse((self.path / "Fails.kicad_mod").exists())
         self.assertEqual(self.file.read_bytes(), self.original)
-
-    def test_save_as_into_another_loaded_library_detaches(self) -> None:
-        # No registry: another library model is never consulted (ADR 0010).
-        other_dir = self.real_root / "Other.pretty"
-        other_dir.mkdir()
-        other = FootprintLibrary.load(other_dir)
-        footprint = self.library.footprint("R_0603")
-        footprint.save_as(other_dir / "Moved.kicad_mod")
-        self.assertIsNone(footprint.library)
-        self.assertEqual(self.library.footprints, ())
-        self.assertEqual(other.footprints, ())
-        self.assertEqual(other.summaries, ())  # its cache sees it after refresh
-        other.refresh()
-        self.assertEqual([s.name for s in other.summaries], ["Moved"])
-        self.assertIsNot(other.footprint("Moved"), footprint)
 
 
 class NoCloseTests(PersistenceCase):

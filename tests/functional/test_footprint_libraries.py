@@ -172,7 +172,6 @@ class LiveFootprintTests(FootprintCase):
     def test_footprint_is_the_same_object_inside_one_model(self) -> None:
         first = self.library.footprint("R_0603")
         self.assertIs(self.library.footprint("R_0603"), first)
-        self.assertIs(first.library, self.library)
         self.assertEqual(self.library.footprints, (first,))
         self.assertFalse(first.is_modified)
         self.assertFalse(self.library.is_modified)
@@ -404,7 +403,7 @@ class DirectoryOperationTests(FootprintCase):
         footprint.set_attribute("Value", "x")
         footprint.save()
         footprint.save_as(library.path / "Linked4.kicad_mod")
-        self.assertIs(library.footprint("Linked4"), footprint)
+        self.assertEqual(footprint.path, library.path / "Linked4.kicad_mod")
 
     def test_dangling_link_is_listed_as_a_failure(self) -> None:
         (self.path / "Dangling.kicad_mod").symlink_to(self.path / "missing.kicad_mod")

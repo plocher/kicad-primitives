@@ -92,7 +92,7 @@ preview = footprint.to_bytes()      # No disk write.
 footprint.validate()                # Optional: format, re-parse, encodability, destination. No KiCad.
 footprint.changed_on_disk()         # Optional: True when the file changed since it was read.
 footprint.save()                    # One file. Checks nothing.
-footprint.save_as("/path/to/Other.pretty/R_0603.kicad_mod")   # detaches from `library`
+footprint.save_as("/path/to/Other.pretty/R_0603.kicad_mod")   # write and rebind only
 ```
 
 Edits replace only the nodes they mean to. A changed value replaces its value atom; an inserted attribute follows the last attribute in the file's indent style with `(at 0 0 0)`, `(layer "F.Fab")`, `(hide yes)`, and a default font; a deleted attribute takes only its node and leading separator. Everything else round-trips byte for byte.
@@ -107,7 +107,8 @@ Edits replace only the nodes they mean to. A changed value replaces its value at
 Links and files without write permission are refused, not bypassed; fork them with `save_as`.
 
 `save_as(path)` writes one new `.kicad_mod` and rebinds the footprint only after success. It runs `validate(path)` before it writes. As KiCad's Save As does, the written content carries the new stem as its internal name, and as its Value when the Value equalled the old stem; a failed save-as leaves the pending content, name, and path as they were. The destination must not exist; its parent must be an existing, writable, non-symlink directory. The original file is not changed.
-A destination in the footprint's own library directory keeps it in that library model under the new stem. A destination anywhere else detaches it: `footprint.library` becomes `None`. No other library model is consulted, so a save-as into a directory that another loaded model holds does not join that model; that model sees the file after its `refresh()`. A destination that another footprint of the same library model holds raises `FootprintLifecycleError` before anything is written.
+Save-as writes and rebinds, and nothing else. At level 0 a footprint is a file and a library is a directory, so save-as makes no library membership decision (owner, #90); membership in a loaded library model is level-1 work ([#92](https://github.com/plocher/kicad-primitives/issues/92)). There is no `footprint.library` property.
+After a save-as, the footprint leaves the live set of the library model it was reached through. `library.footprint(old_name)` then reads the unchanged original from disk, as a second document. `library.footprint(new_name)`, for a file in that directory, reads the new file from disk as a new object. Another loaded library model sees the new file after its `refresh()`.
 
 ### Directory operations
 
@@ -145,7 +146,7 @@ Exported from `kicad_primitives.footprints`:
 - `InvalidFootprintError`: invalid syntax or required structure.
 - `UnsupportedOperationError`: read-only or future format, duplicate `add_attribute` identity, or an unsafe same-location target (link, multiply linked file).
 - `AmbiguousFootprintAttributeError`: repeated attribute identity on an edit or lookup.
-- `FootprintLifecycleError`: a footprint that `delete` removed; a `save_as` destination that another footprint of the same library model holds.
+- `FootprintLifecycleError`: a footprint that `delete` removed.
 - `FootprintLibraryError`: shared base for the footprint errors.
 
 Missing footprint or attribute lookup raises `KeyError`; existing destinations raise `FileExistsError`; a bad name or a direct constructor call raise `ValueError`/`TypeError`; other filesystem errors are ordinary `OSError` subclasses.
