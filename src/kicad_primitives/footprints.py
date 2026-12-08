@@ -92,11 +92,6 @@ class Footprint:
         self._modified = True
 
     @property
-    def library(self) -> FootprintLibrary | None:
-        """The library model this footprint belongs to, or ``None`` after a save-as outside it."""
-        return self._library
-
-    @property
     def path(self) -> Path:
         """The file this footprint was read from or last saved as."""
         return self._path
@@ -277,12 +272,11 @@ class Footprint:
         its internal name, and as its Value when the Value equalled the old
         stem. The destination must not exist; its parent must be an
         existing, writable, non-symlink directory. The original file is not
-        changed. A destination in this footprint's own library directory
-        keeps it in that library model under its new stem; any other
-        destination detaches it (``library`` becomes ``None``). No other
-        library model is consulted. A destination that another footprint of
-        the same library model holds raises ``FootprintLifecycleError``
-        before anything is written.
+        changed. Save-as writes and rebinds, and nothing else: it makes no
+        library membership decision (owner, #90; membership is level-1 work,
+        #92). The footprint leaves the live set of the library it was reached
+        through, so ``library.footprint(old_name)`` reads the unchanged
+        original from disk again.
         """
         self._check_live()
         destination = Path(path).expanduser().absolute()
@@ -290,16 +284,6 @@ class Footprint:
             raise ValueError(f"Destination must end with {_SUFFIX}: {destination}")
         _require_name(destination.stem)
         self.validate(destination)
-        library = self._library
-        stays = library is not None and _same_directory(
-            destination.parent, library.path
-        )
-        if library is not None and stays:
-            occupant = library._live.get(destination.stem)
-            if occupant is not None and occupant is not self:
-                raise FootprintLifecycleError(
-                    f"Destination is held by another footprint: {destination}"
-                )
         source = self._source
         if destination.stem != self.name:
             source = _footprint_parse.read_source(
@@ -314,12 +298,9 @@ class Footprint:
         self._path = destination
         self._fingerprint = Fingerprint.of(output, written)
         self._modified = False
-        if library is not None:
-            library._released_path(self, old)
-            if stays:
-                library._adopt(self)
-            else:
-                self._library = None
+        if self._library is not None:
+            self._library._released_path(self, old)
+            self._library = None
 
 
 def _check_destination(target: Path) -> None:
@@ -350,14 +331,6 @@ def _check_destination(target: Path) -> None:
         )
     if not stat.S_IMODE(info.st_mode) & 0o222:
         raise PermissionError(f"Footprint has no write permission bits: {target}")
-
-
-def _same_directory(first: Path, second: Path) -> bool:
-    """Whether two paths name one directory; a missing one matches nothing."""
-    try:
-        return first.samefile(second)
-    except OSError:
-        return False
 
 
 class FootprintLibrary:
@@ -445,10 +418,6 @@ class FootprintLibrary:
     def _released_path(self, footprint: Footprint, path: Path) -> None:
         if self._live.get(path.stem) is footprint:
             del self._live[path.stem]
-
-    def _adopt(self, footprint: Footprint) -> None:
-        self._live[footprint.name] = footprint
-        self._load(footprint.path)
 
     @property
     def path(self) -> Path:

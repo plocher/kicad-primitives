@@ -30,7 +30,7 @@ class AmbiguousFootprintAttributeError(FootprintLibraryError, ValueError):
 
 
 class FootprintLifecycleError(FootprintLibraryError, RuntimeError):
-    """A footprint was deleted, or a save-as target is held by another footprint."""
+    """A footprint was deleted from its library directory."""
 
 
 @dataclass(frozen=True)
