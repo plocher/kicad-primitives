@@ -10,13 +10,15 @@ It owns the project's documents. Today that is the schematic (see [schematics.md
 `project.backup()` archives the files on disk now. `project.save_as()` writes a copy and rebinds to it.
 None of these operations runs KiCad, checks a lock, or verifies connectivity. Those are client choices.
 `Project.erc()`, `Project.netlist()`, and `Project.export_svgs()` work on pending source without saving it.
-PCB editing models remain unsupported. Library tables: [tables.md](tables.md).
+PCB editing models remain unsupported. Library tables: [tables.md](tables.md). Configuration and `kicad_common.json`: [settings.md](settings.md).
+`kicad_primitives.projects.ProjectFile` is the level-0 model of one `.kicad_pro` file ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D3). `Project` reads its project file through it.
 The package remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** open a project; root sheet files from `top_level_sheets`; read-only `text_variables`; the owned `Schematic`; `save()`, `close()` with `on_close`, `discard()`, and `with`; `backup()`; `save_as()`; lock queries; pending-snapshot `erc()`, `netlist()`, and `export_svgs()`.
-- **Defined, explicit failure:** no or several `*.kicad_pro` files; a missing root sheet file; `on_close="raise"` with unsaved changes; save-as outside the bounded relocation profile.
+- **Supported:** open a project; root sheet files from `top_level_sheets`; read-only `text_variables`; the owned `Schematic`; `save()`, `close()` with `on_close`, `discard()`, and `with`; `backup()`; `save_as()`; lock queries; pending-snapshot `erc()`, `netlist()`, and `export_svgs()`. Level 0: `ProjectFile.load(path)` and `ProjectFile.empty(path)` with `path`, `top_level_sheets`, `text_variables`, and `data`.
+- **Defined, explicit failure:** no or several `*.kicad_pro` files; a missing root sheet file; `on_close="raise"` with unsaved changes; save-as outside the bounded relocation profile. The file kinds with no loader yet raise `FileKindNotImplementedError` (see [File kinds with no loader yet](#file-kinds-with-no-loader-yet)).
+- **Interim gap:** `ProjectFile` is read-only. It has no edit and no `save()`; `Project.save_as()` still rewrites the project file bytes itself.
 - **1.0 work in progress:** PCB document reads, DRC reports, and Gerber/drill export ([#34](https://github.com/plocher/kicad-primitives/issues/34)). Until then there is no PCB model on `Project`.
 - **Deferred:** the `KiCad` root scope and library ownership ([#78](https://github.com/plocher/kicad-primitives/issues/78)); sheet instances and per-instance data ([#79](https://github.com/plocher/kicad-primitives/issues/79)); `.kicad_pro` settings editing; variants; Git `.history` interoperability ([#58–60](https://github.com/plocher/kicad-primitives/issues/58)); PCB editing.
 
@@ -42,6 +44,25 @@ Root sheet files come from `schematic.top_level_sheets` in the project file when
 A missing root sheet file raises `InvalidProjectError`. Autosave files are never used as roots.
 `schematic_file` is the first root sheet file. The PCB is optional.
 Malformed project JSON raises `InvalidProjectError`.
+
+## Load one project file
+
+```python
+from kicad_primitives.projects import ProjectFile
+
+project_file = ProjectFile.load("/path/to/board/board.kicad_pro")
+print(project_file.top_level_sheets)      # ("board.kicad_sch",), or () when absent
+print(dict(project_file.text_variables))
+data = project_file.data                  # a deep copy of the whole JSON object
+
+new_file = ProjectFile.empty("/path/to/new/new.kicad_pro")   # no file needed
+```
+
+`ProjectFile.load(path)` reads one `.kicad_pro` file into a new, independent model. It reads no other file, so the sheet files that it names need not exist.
+`top_level_sheets` lists the `filename` of each `schematic.top_level_sheets` row, relative to the project directory, in file order. It is empty when the list is absent or `[]`. The `<name>.kicad_sch` fallback is a project rule, so `Project` applies it and `ProjectFile` does not.
+`text_variables` follows the rules in [Text variables](#text-variables). `data` returns a deep copy; a change to the copy changes nothing in the model.
+`ProjectFile.empty(path)` makes a model with no sheets, no variables, and empty data. It reads and writes nothing.
+A missing file raises `FileNotFoundError`. A file that is not UTF-8 JSON with an object at the root, or a `top_level_sheets` row with no non-empty `filename`, raises `InvalidProjectError`.
 
 ## The schematic
 
@@ -208,6 +229,30 @@ The native construction is pinned at
 [lockfile.h:54–55](https://github.com/KiCad/kicad-source-mirror/blob/2db9e5a72b7cf1e71bb8dff5257a88d4b41f812f/include/lockfile.h#L54-L55)
 and [wildcards_and_files_ext.cpp:126–127](https://github.com/KiCad/kicad-source-mirror/blob/2db9e5a72b7cf1e71bb8dff5257a88d4b41f812f/common/wildcards_and_files_ext.cpp#L126-L127).
 
+## File kinds with no loader yet
+
+Every KiCad file kind has a loader or a placeholder ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D3).
+`kicad_primitives.placeholders` holds the placeholders:
+
+- `Board`: `.kicad_pcb`, until the PCB work (#34). `Project.pcb_file` still names the file.
+- `DrawingSheet`: `.kicad_wks`.
+- `DesignRules`: `.kicad_dru`.
+- `ProjectLocalSettings`: `.kicad_prl`.
+- `Jobset`: `.kicad_jobset`.
+- `DesignBlockLibraryTable`: `design-block-lib-table`.
+
+```python
+from kicad_primitives.placeholders import Board, FileKindNotImplementedError
+
+try:
+    Board.load("/path/to/board/board.kicad_pcb")
+except FileKindNotImplementedError as exc:
+    print(exc)
+```
+
+`load(path)` and `empty(path)` on each placeholder raise `FileKindNotImplementedError` (a `NotImplementedError`) before they touch the disk.
+When a real model lands, its class moves to the module of its area.
+
 ## Limits
 
 - Attribute edits belong to placed symbols, not project-level workflows.
@@ -219,7 +264,9 @@ and [wildcards_and_files_ext.cpp:126–127](https://github.com/KiCad/kicad-sourc
 
 ## Errors
 
-- `InvalidProjectError`: not a KiCad project, an ambiguous project, a missing root sheet file, invalid `top_level_sheets`, or unreadable project JSON.
+- `InvalidProjectError`: not a KiCad project, an ambiguous project, a missing root sheet file, invalid `top_level_sheets`, or unreadable project JSON. `ProjectFile.load` raises it for invalid JSON and invalid `top_level_sheets`.
+- `FileNotFoundError`: `ProjectFile.load` of a missing file.
+- `FileKindNotImplementedError` (a `NotImplementedError`): `load` or `empty` on a placeholder.
 - `ProjectUnsavedError` (a `ProjectLifecycleError`): `close()` with `on_close="raise"` and unsaved changes.
 - `ProjectLifecycleError`: a closed or discarded project.
 - `ProjectBackupError` (an `OSError`): unsafe backup destination, member, or archive.
@@ -233,6 +280,7 @@ Donor gates from jBOM project discovery, context, and variables tests are in `te
 Lifecycle and `on_close` gates: `tests/functional/test_project_lifecycle.py`.
 Backup gates: `tests/functional/test_project_backup.py`. Save-as gates: `tests/functional/test_project_save_as.py`.
 Lock query gates: `tests/functional/test_project_write_lock.py`.
+`ProjectFile` and placeholder gates: `tests/functional/test_level0_files.py`. `tests/unit/test_one_reader.py` proves that `Project` and the table code read `.kicad_pro` through `ProjectFile`.
 The normal suite needs no KiCad install or donor checkout:
 
 ```bash
