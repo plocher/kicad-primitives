@@ -151,11 +151,10 @@ class TableArtifactTests(unittest.TestCase):
             b'(sym_lib_table (lib (name "Leaf") (type "KiCad") (uri "old.kicad_sym")))'
         )
         table = self.tables.symbol_table
-        link = table.add_entry("Bundle", "nested-table", entry_type="Table")
-        child = link.included_table
-        self.assertIsNotNone(child)
-        assert child is not None
-        self.assertIs(link.included_table, child)
+        table.add_entry("Bundle", "nested-table", entry_type="Table")
+        child = self.tables.symbol_tables[1]  # the nested table, in include order
+        self.assertEqual(child.path, nested)
+        self.assertIs(self.tables.symbol_tables[1], child)
         child.entry("Leaf").set_uri("pending.kicad_sym")
         self.assertEqual(
             self.tables.symbol_libraries.entry("Leaf").resolved_path,

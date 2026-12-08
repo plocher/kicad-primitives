@@ -18,7 +18,7 @@ The package remains pre-alpha (`0.0.0` informational).
 - **Supported:** `KiCad.begin(settings, symbol_table, footprint_table, *, environment=None, base_directory=None)`; `KiCad.load(config_home=None, version=None, *, kicad_cli=None, use_cache=True)`; `settings`, `config_dir`, `path_variables`, `base_directory`, `symbol_table`, `footprint_table`, `symbol_tables`, `footprint_tables`, `symbol_libraries`, `footprint_libraries`.
 - **Supported, collections:** `nicknames`, `entries`, `entry(nickname)`, `nickname in coll`, `coll[nickname]`, `coll.load(path)`, `coll.nickname_of(library)`, `coll.loaded`; `footprint_libraries.is_modified`.
 - **Supported, `LoadedFootprintLibrary`:** `LoadedFootprintLibrary.load(path)`; `contents`, `path`, `name`, `footprint(name)`, `footprints`, `is_modified`, `rename(old, new)`, `save(name)`, `delete(name)`.
-- **Supported, tables:** `table.add(library, nickname=None)` on a table that joined a root ([tables.md](tables.md#register-a-library)).
+- **Supported, tables and registration:** `root.scope_of(table)`; `coll.add(library, nickname=None, *, table=None)` ([Register a library](#register-a-library)). A level-0 table carries no membership; the root keeps it.
 - **Later work:** project tables over global tables, `root.add(project)`, and `root.load_project(ref)` (#93).
 
 ## Begin and load
@@ -72,7 +72,7 @@ part = device.symbol("R")              # parts by name, as before
 
 extra = symbols.load("/path/to/Extra.kicad_sym")   # by path
 assert symbols.nickname_of(extra) is None          # not in a table
-root.symbol_table.add(extra)                        # pending; the nickname is "Extra"
+symbols.add(extra)                                  # pending row in the global table; nickname "Extra"
 assert symbols.nickname_of(extra) == "Extra"
 root.symbol_table.save()                            # writes the table file
 ```
@@ -83,6 +83,16 @@ root.symbol_table.save()                            # writes the table file
 - `coll.load(path)` returns the library at that path. A library already in the collection at that path, by nickname or by path, is returned again. Otherwise it joins, marked as not in a table. No table changes.
 - `nickname_of(library)` gives the nickname whose winning registration is that library, or `None`. Pending table edits count.
 - Inside one root, a part reached twice is the same object. Two roots are two models.
+
+### Register a library
+
+```python
+entry = root.symbol_libraries.add(library)                 # global table, nickname = file stem
+entry = root.footprint_libraries.add(fp_lib, "Mine", table=root.footprint_table)
+print(root.scope_of(root.symbol_table))                    # "global"
+```
+
+`coll.add(library, nickname=None, *, table=None)` registers a library on a table of this root, in memory. `table` defaults to the root's global table of that kind; any table in `root.symbol_tables` or `root.footprint_tables` may be named. The nickname defaults to the library's name, as KiCad does: the `.kicad_sym` file stem or the `.pretty` directory name without its suffix. The URI takes the form that fits the table's scope (`path_to_uri`): `${KIPRJMOD}/…` for a library under the project directory of a project table (#93); else the longest matching absolute path variable; else the absolute path. The library joins the collection if it has not. The table file changes only on its `save()`. A library of the wrong kind raises `TypeError`; a table not in this root, or of the other kind, and a duplicate nickname raise `ValueError`. `root.scope_of(table)` is `"global"` or `"project"` for a table in this root, else `None`.
 
 ### Symbol libraries
 
@@ -130,7 +140,6 @@ library.delete("Legacy_New")                         # deletes the file; drops a
 ## Errors
 
 - `MissingLibraryError` (a `KeyError` and a `LibraryTablesError`): no leaf has the nickname.
-- `LibraryTablesError`: `table.add` on a table that did not join a root.
 - `InvalidSettingsError`, `InvalidLibraryTableError`: `KiCad.load` found an invalid file.
 - `KicadVersionError`: `KiCad.load` asked `kicad-cli` for its version and got none.
 - `ValueError`, `TypeError`: wrong parts for `begin`; a library that is not in a collection for `nickname_of`.
@@ -138,7 +147,7 @@ library.delete("Legacy_New")                         # deletes the file; drops a
 
 ## Tests
 
-Gates for the root, the collections, and the loaded footprint library are in `tests/functional/test_kicad_root.py`. `tests/unit/test_level_imports.py` proves that `kicad_primitives.kicad` imports only public level-0 names; the ERC context's private table walk is known debt for #93. Resolution gates through the root are in `tests/functional/test_library_tables.py` and `tests/functional/test_table_artifacts.py`. `tests/unit/test_table_set.py` proves the internal project-over-global layering that #93 wires to `root.add(project)`.
+Gates for the root, the collections, and the loaded footprint library are in `tests/functional/test_kicad_root.py`. `tests/unit/test_level_imports.py` proves that `kicad_primitives.kicad` imports only public level-0 names and touches no private attribute of another object. ERC staging uses the same table set (`tests/unit/test_one_reader.py`). Resolution gates through the root are in `tests/functional/test_library_tables.py` and `tests/functional/test_table_artifacts.py`. `tests/unit/test_table_set.py` proves the internal project-over-global layering that #93 wires to `root.add(project)`.
 
 ```bash
 uv run python -m unittest discover -s tests -q

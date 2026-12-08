@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import weakref
 from collections.abc import Mapping
 from os import PathLike
 from pathlib import Path
@@ -37,8 +38,11 @@ from .tables import (
     LibraryEntry,
     LibraryScope,
     LibraryTable,
+    LibraryTablesError,
     LibraryType,
     MissingLibraryError,
+    TableEntry,
+    path_to_uri,
     uri_to_path,
 )
 
@@ -124,13 +128,20 @@ def config_dir(
     return (_config_base() / chosen).resolve()
 
 
+_JOINED: weakref.WeakKeyDictionary[LibraryTable, _TableSet] = (
+    weakref.WeakKeyDictionary()
+)
+"""Which root's table set each joined table belongs to (level-1 record)."""
+
+
 class _TableSet:
     """The level-1 set of joined tables, with KiCad's include rule (ADR 0010 D4).
 
-    Built from the public level-0 table API. Primary tables join
-    explicitly; a nested ``Table`` row loads its file on first use. Project
-    scope shadows global scope, and the last expanded leaf of a nickname
-    wins inside a scope. Relative includes and leaves use one base
+    Built from the public level-0 table API. The set keeps its own record of
+    each table's scope; a level-0 table carries no membership. Primary tables
+    join explicitly; a nested ``Table`` row loads its file on first use.
+    Project scope shadows global scope, and the last expanded leaf of a
+    nickname wins inside a scope. Relative includes and leaves use one base
     directory, never the table's own directory (#52).
     """
 
@@ -144,7 +155,7 @@ class _TableSet:
         self._path_variables = dict(path_variables)
         self._base_directory = base_directory
         self._project_directory = project_directory
-        self._physical: dict[tuple[Path, LibraryType], LibraryTable] = {}
+        self._scopes_of: dict[LibraryTable, LibraryScope] = {}
         self._primary: dict[tuple[LibraryType, LibraryScope], LibraryTable] = {}
 
     @property
@@ -159,10 +170,15 @@ class _TableSet:
     def project_directory(self) -> Path | None:
         return self._project_directory
 
+    def scope_of(self, table: LibraryTable) -> LibraryScope | None:
+        return self._scopes_of.get(table)
+
     def _attach(self, table: LibraryTable, scope: LibraryScope) -> None:
-        table._context = self  # the join seam of a level-0 table
-        table._scope = scope
-        self._physical[(table.path.resolve(), table.library_type)] = table
+        owner = _JOINED.get(table)
+        if owner is not None and owner is not self:
+            raise ValueError(f"Table is already joined to a root: {table.path}")
+        _JOINED[table] = self
+        self._scopes_of[table] = scope
 
     def join(self, table: LibraryTable, scope: LibraryScope) -> None:
         """Join *table* as the primary table of its type in *scope*."""
@@ -170,7 +186,7 @@ class _TableSet:
             raise TypeError("Expected a LibraryTable")
         if scope not in ("global", "project"):
             raise ValueError(f"Unsupported scope: {scope!r}")
-        if table.scope is not None:
+        if table in self._scopes_of or table in _JOINED:
             raise ValueError(f"Table is already joined to a root: {table.path}")
         key = (table.library_type, scope)
         if key in self._primary:
@@ -185,29 +201,27 @@ class _TableSet:
         order: tuple[LibraryScope, ...] = ("global", "project")
         return tuple(s for s in order if (library_type, s) in self._primary)
 
-    def _table_at(
-        self, path: Path, library_type: LibraryType, scope: LibraryScope
-    ) -> LibraryTable:
-        key = (path.resolve(), library_type)
-        table = self._physical.get(key)
-        if table is None:
-            table = LibraryTable.load(path)
-            if table.library_type != library_type:
-                raise InvalidLibraryTableError(
-                    f"Nested table has the wrong type: {path}"
-                )
-            self._attach(table, scope)
-        return table
+    def _known(self, path: Path, library_type: LibraryType) -> LibraryTable | None:
+        key = path.resolve()
+        for table in self._scopes_of:
+            if table.library_type == library_type and table.path.resolve() == key:
+                return table
+        return None
 
     def _nested(self, table: LibraryTable, uri: str) -> LibraryTable | None:
         path = uri_to_path(
             uri, self._path_variables, base_directory=self._base_directory
         )
-        known = (path.resolve(), table.library_type) in self._physical
-        if not (known or path.is_file()):
+        known = self._known(path, table.library_type)
+        if known is not None:
+            return known
+        if not path.is_file():
             return None
-        assert table.scope is not None  # a joined table always has a scope
-        return self._table_at(path, table.library_type, table.scope)
+        nested = LibraryTable.load(path)
+        if nested.library_type != table.library_type:
+            raise InvalidLibraryTableError(f"Nested table has the wrong type: {path}")
+        self._attach(nested, self._scopes_of[table])
+        return nested
 
     def tables(self, library_type: LibraryType) -> tuple[LibraryTable, ...]:
         """Every table in include order, each once: primaries, then nested files."""
@@ -229,17 +243,23 @@ class _TableSet:
             visit(self._primary[(library_type, scope)], frozenset())
         return tuple(found)
 
-    def leaves(self, library_type: LibraryType) -> list[LibraryEntry]:
+    def leaves(
+        self, library_type: LibraryType, *, strict: bool = False
+    ) -> list[LibraryEntry]:
         """Leaf libraries after nested expansion, global then project.
 
         A completed include does not suppress a later one; only the active
-        include branch stops a cycle.
+        include branch stops a cycle. With *strict*, a cycle or a missing
+        nested table raises ``LibraryTablesError`` instead of being skipped,
+        as ERC staging needs.
         """
         entries: list[LibraryEntry] = []
 
         def expand(table: LibraryTable, active: frozenset[Path]) -> None:
             key = table.path.resolve()
             if key in active:
+                if strict:
+                    raise LibraryTablesError(f"Cyclic nested library table: {key}")
                 return
             for row in table.entries:
                 nickname = row.nickname.strip()
@@ -249,12 +269,15 @@ class _TableSet:
                     nested = self._nested(table, row.uri)
                     if nested is not None:
                         expand(nested, active | {key})
+                    elif strict:
+                        raise LibraryTablesError(
+                            f"Missing nested library table: {row.uri}"
+                        )
                     continue
-                assert table.scope is not None
                 entries.append(
                     LibraryEntry(
                         library_type=library_type,
-                        scope=table.scope,
+                        scope=self._scopes_of[table],
                         nickname=nickname,
                         uri=row.uri,
                         entry_type=row.entry_type or "KiCad",
@@ -285,18 +308,6 @@ class _TableSet:
         if not winners:
             raise MissingLibraryError(key)
         return winners[-1]
-
-    def _check_rebind(self, table: LibraryTable, destination: Path) -> None:
-        other = self._physical.get((destination.resolve(), table.library_type))
-        if other is not None and other is not table:
-            raise ValueError("Destination already belongs to another joined table")
-
-    def _rebind(self, table: LibraryTable, destination: Path) -> None:
-        for key, opened in tuple(self._physical.items()):
-            if opened is table:
-                del self._physical[key]
-        table._path = destination
-        self._physical[(destination.resolve(), table.library_type)] = table
 
 
 def _merge_path_variables(
@@ -468,6 +479,55 @@ class _Libraries(Generic[L]):
         """The libraries that this collection has loaded, in load order."""
         return tuple(self._by_path.values())
 
+    def _location_and_name(self, library: L) -> tuple[Path, str]:
+        raise NotImplementedError  # pragma: no cover
+
+    def add(
+        self,
+        library: L,
+        nickname: str | None = None,
+        *,
+        table: LibraryTable | None = None,
+    ) -> TableEntry:
+        """Register *library* on a table of this root, in memory (ADR 0010 D4).
+
+        *table* defaults to the root's global table of this kind; any table
+        joined to this root (``root.symbol_tables`` or
+        ``root.footprint_tables``) may be named. *nickname* defaults to the
+        library's name, as KiCad does: the ``.kicad_sym`` file stem or the
+        ``.pretty`` directory name without its suffix. The URI takes the form
+        that fits the table's scope (:func:`~kicad_primitives.tables.path_to_uri`):
+        ``${KIPRJMOD}/...`` under the project directory of a project table;
+        else the longest matching absolute path variable; else the absolute
+        path. The library joins this collection if it has not. The table file
+        changes only on its ``save()``.
+
+        Raises:
+            TypeError: *library* is not a library of this kind.
+            ValueError: *table* is not a table of this kind in this root, or
+                the nickname is empty or already in the table.
+        """
+        location, name = self._location_and_name(library)
+        target = (
+            self._tables.primary(self._library_type, "global")
+            if table is None
+            else table
+        )
+        scope = self._tables.scope_of(target)
+        if scope is None or target.library_type != self._library_type:
+            raise ValueError(
+                f"Not a {self._library_type} table of this root: {target.path}"
+            )
+        uri = path_to_uri(
+            location,
+            self._tables.path_variables,
+            project_directory=(
+                self._tables.project_directory if scope == "project" else None
+            ),
+        )
+        self._by_path.setdefault(location.resolve(), library)
+        return target.add_entry(name if nickname is None else nickname, uri)
+
     def nickname_of(self, library: L) -> str | None:
         """The nickname whose winning registration is *library*, else ``None``.
 
@@ -500,6 +560,11 @@ class SymbolLibraries(_Libraries[SymbolLibrary]):
     def _load_model(self, path: Path) -> SymbolLibrary:
         return SymbolLibrary.load(path)
 
+    def _location_and_name(self, library: SymbolLibrary) -> tuple[Path, str]:
+        if not isinstance(library, SymbolLibrary):
+            raise TypeError("A symbol table registers a SymbolLibrary")
+        return library.path, library.path.stem
+
 
 class FootprintLibraries(_Libraries["LoadedFootprintLibrary"]):
     """Footprint libraries reached through the model (ADR 0010 D4).
@@ -512,6 +577,11 @@ class FootprintLibraries(_Libraries["LoadedFootprintLibrary"]):
 
     def _load_model(self, path: Path) -> LoadedFootprintLibrary:
         return LoadedFootprintLibrary.load(path)
+
+    def _location_and_name(self, library: LoadedFootprintLibrary) -> tuple[Path, str]:
+        if not isinstance(library, LoadedFootprintLibrary):
+            raise TypeError("A footprint table registers a LoadedFootprintLibrary")
+        return library.path, library.name
 
     @property
     def is_modified(self) -> bool:
@@ -643,7 +713,7 @@ class LoadedFootprintLibrary:
         )
         if new_name in self._live or (occupied and not case_only):
             raise FileExistsError(f"Footprint already exists: {destination}")
-        live._apply_rename(destination, old_name, new_name)
+        live.rename(new_name)
         self._renamed.pop(old_name, None)
         del self._live[old_name]
         self._live[new_name] = live
@@ -749,7 +819,7 @@ class KiCad:
                 raise TypeError(f"{kind} table must be a LibraryTable")
             if table.library_type != kind:
                 raise ValueError(f"Expected a {kind} table: {table.path}")
-            if table.scope is not None:
+            if table in _JOINED:
                 raise ValueError(f"Table is already joined to a root: {table.path}")
         variables = _merge_path_variables(
             settings_variables=settings.path_variables,
@@ -824,6 +894,13 @@ class KiCad:
     def base_directory(self) -> Path:
         """The base for relative URIs."""
         return self._tables.base_directory
+
+    def scope_of(self, table: LibraryTable) -> LibraryScope | None:
+        """``"global"`` or ``"project"`` for a table joined to this root, else ``None``.
+
+        Membership is a level-1 fact; a level-0 table does not know it.
+        """
+        return self._tables.scope_of(table)
 
     @property
     def symbol_table(self) -> LibraryTable:

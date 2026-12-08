@@ -336,10 +336,6 @@ class Footprint:
         self._fingerprint = Fingerprint.of(output, written)
         self._modified = False
 
-    def _apply_rename(self, destination: Path, old_name: str, new_name: str) -> None:
-        """Interim level-1 seam; the next commit (#92) uses :meth:`rename`."""
-        self.rename(new_name)
-
 
 def _check_destination(target: Path) -> None:
     """Refuse what ``save()``/``save_as()`` would refuse, without reading content."""

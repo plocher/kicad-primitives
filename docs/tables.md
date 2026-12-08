@@ -8,16 +8,16 @@
 - `uri_to_path` and `path_to_uri` turn a URI into a path and back. They are pure functions of the values given.
 - `find_libraries` lists candidate libraries under roots that you give.
 
-The set of tables, with KiCad's include rule, nickname lookup, and the library collections, is level 1: a table joins a root through `KiCad.begin` ([kicad.md](kicad.md)). A table that joined a root knows its scope and the root's path variables, so `entry.resolved_path`, `entry.included_table`, and `table.add` work on it.
+A level-0 table carries no membership: it does not know which root it joined, its scope, or any path variables. The set of tables, with KiCad's include rule, scope, nickname lookup, registration (`add`), and the library collections, is level 1 ([kicad.md](kicad.md)). A table joins a root through `KiCad.begin`; the root keeps the record.
 Edits do not write files. Clients choose save or save as; a model has no close or discard (ADR 0010 D6). `save()` checks nothing; `changed_on_disk()` and `validate()` are separate calls.
 This module does not open symbol or footprint content, edit `design_block_lib_table` as a product API, or replace KiCad's UI. The package remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
 - **Supported:** `LibraryTable.load(path)` and `LibraryTable.empty(path, library_type)`; `add_entry`, `rename`, `set_uri`, and `delete` on rows; `validate()`, `changed_on_disk()`, bare `save()`, and `save_as()`; `uri_to_path`, `path_to_uri`, and `find_libraries`.
-- **Supported on a table that joined a root:** `scope`; `entry.resolved_path`; `entry.included_table`; `table.add(library, nickname=None)`.
-- **Defined, explicit failure:** ambiguous direct nicknames on an editing target; duplicate add or rename targets; links, multiply linked files, and files with no write permission bits on save; `resolved_path`, `included_table`, and `add` on a table that did not join a root (`LibraryTablesError`).
-- **Removed (#92):** `LibraryTables` (`open`, `libraries`, `resolve`, `table`, `table_path`, `portable_uri`, `is_modified`, `config_home`). Use the root ([kicad.md](kicad.md)) and the functions here.
+- **Level 1 (on the root, [kicad.md](kicad.md)):** `root.scope_of(table)`; nested tables in include order (`root.symbol_tables`, `root.footprint_tables`); resolved paths (`coll.entries`, `coll.entry(nickname)`); registration (`coll.add(library, nickname=None, *, table=None)`).
+- **Defined, explicit failure:** ambiguous direct nicknames on an editing target; duplicate add or rename targets; links, multiply linked files, and files with no write permission bits on save.
+- **Removed (#92):** `LibraryTables` (`open`, `libraries`, `resolve`, `table`, `table_path`, `portable_uri`, `is_modified`, `config_home`); `LibraryTable.scope` and `LibraryTable.add`; `TableEntry.resolved_path` and `TableEntry.included_table` (owner, 2026-12-08: level 0 carries no membership). Use the root ([kicad.md](kicad.md)) and the functions here.
 - **Interim gap until #93:** project tables do not join a root yet, so there is no public project-over-global resolution. Resolve a project table with `LibraryTable.load` and `uri_to_path`.
 - **Stored, not interpreted:** remote and plugin library types keep their rows, but resolution treats `uri` as a filesystem path.
 - **Deferred past 1.0:** `design_block_lib_table` as a product API; remote and plugin resolution; multi-file table transactions.
@@ -49,21 +49,14 @@ found = find_libraries("footprint", ["/path/to/libs", "/other/root"], "SPCoast_*
 registered = {entry.resolved_path for entry in root.footprint_libraries.entries}
 for path in found:
     if path not in registered:
-        root.footprint_table.add(root.footprint_libraries.load(path))
+        root.footprint_libraries.add(root.footprint_libraries.load(path))
 ```
 
 `find_libraries(library_type, roots, pattern="*")` lists candidate `*.kicad_sym` files or `*.pretty` directories under the roots you give. It reads no file, descends every subdirectory except a `.pretty` directory itself, and filters the name without its suffix with a case-sensitive glob. Results are absolute and sorted and may include libraries that are already registered. A root that is not an existing directory raises `NotADirectoryError`. There are no default roots ([ADR 0009](adr/0009-primitives-not-an-executive.md)).
 
 ## Register a library
 
-```python
-library = root.symbol_libraries.load("/path/to/libs/Extra.kicad_sym")
-entry = root.symbol_table.add(library)            # nickname "Extra"
-entry = root.symbol_table.add(library, "Mine")    # or an explicit nickname
-root.symbol_table.save()
-```
-
-`table.add(library, nickname=None)` registers a library on a table that joined a root. The nickname defaults to the library's name, as KiCad does: the file stem of a `.kicad_sym`, or the `.pretty` directory name without its suffix. The URI is `path_to_uri` with the root's path variables; on a project table (#93) a library under the project directory gets `${KIPRJMOD}/…`. The table file changes only on `save()`. A library of the wrong kind raises `TypeError`; a duplicate nickname raises `ValueError`; a table that did not join a root raises `LibraryTablesError` (use `add_entry(nickname, path_to_uri(...))`).
+Registration is level 1, because the URI depends on the root's path variables and the table's scope: `root.symbol_libraries.add(...)` and `root.footprint_libraries.add(...)` ([kicad.md](kicad.md#register-a-library)). On a table that is not in a root, write the row yourself: `table.add_entry(nickname, path_to_uri(path, variables))`.
 
 ## Use
 
@@ -73,7 +66,7 @@ root.symbol_table.save()
 from kicad_primitives.tables import LibraryTable
 
 table = LibraryTable.load("/path/to/board/sym-lib-table")
-print(table.library_type, table.scope)   # "symbol", None
+print(table.library_type)   # "symbol"
 for entry in table.entries:
     print(entry.nickname, entry.uri)
 table.add_entry("Local", "${KIPRJMOD}/Local.kicad_sym")
@@ -90,7 +83,7 @@ table.save()   # creates the file
 
 `LibraryTable.empty(path, library_type)` makes a table model with no entries for a file that does not exist, for example a project with no `sym-lib-table`. It reads and writes nothing. *library_type* is `"symbol"` or `"footprint"`; another value raises `ValueError`. The model is like a loaded table. `save()` creates the file. Until then, `changed_on_disk()` is true only when a file appears at the path.
 
-A table that did not join a root has no `scope` (`None`) and no path variables or base directory. Its edits, `save()`, `save_as()`, `validate()`, and `changed_on_disk()` work as below. `entry.resolved_path` on any row, `entry.included_table` on a `Table` row, and `table.add` raise `LibraryTablesError`; use `uri_to_path` with explicit values.
+A table has no scope, path variables, or base directory. Its edits, `save()`, `save_as()`, `validate()`, and `changed_on_disk()` work as below. To resolve a row, use `uri_to_path` with explicit values, or the root's `entries`.
 
 ### Edit rows
 `entries` includes all direct registrations, including nested table links and repeated names.
@@ -122,7 +115,7 @@ There are no context mutation commands, `apply` switches, or dry-run aliases.
 
 `KiCad.load` gives a missing table file an empty model. Neither access nor edits create that file.
 An explicit `save()` creates the file. It does not check whether another writer created it meanwhile.
-For a nested `Table` row of a joined table, `entry.included_table` returns the nested table model in the same root; `root.symbol_tables` and `root.footprint_tables` list them all in include order. For a leaf, it returns `None`.
+`root.symbol_tables` and `root.footprint_tables` list the nested table models of a root in include order; a nested file loads once per root.
 Pending changes in any joined table affect the root's lookups.
 Each nested table saves independently. Saving a primary table does not save its includes.
 A root keeps the table models it read. Load a new root to read external changes.
@@ -164,7 +157,7 @@ Global and project tables can have the same basename. There is no combined save-
 - `MissingLibraryError` (a `KeyError`): nickname not found for direct selection or root lookup.
 - `AmbiguousLibraryError`: repeated direct nickname on an editing target. Effective resolution still takes the last winning leaf.
 - `LibraryTableLifecycleError`: a stale entry whose row was deleted.
-- `LibraryTablesError`: shared base; also raised by `resolved_path`, `included_table`, and `add` on a table that did not join a root, and by `uri_to_path` for a relative URI with no base directory.
+- `LibraryTablesError`: shared base; also raised by `uri_to_path` for a relative URI with no base directory.
 - Ordinary `ValueError` for empty nicknames/URIs and duplicate add/rename targets.
 - Ordinary `OSError` subclasses for filesystem failures.
 
@@ -172,7 +165,7 @@ Global and project tables can have the same basename. There is no combined save-
 
 Donor gates from EagleLib2KiCad environment tests plus nested-table cases live in
 `tests/functional/test_library_tables.py`; project-shadow cases are unit gates in
-`tests/unit/test_table_set.py` until #93. `LibraryTable.load` gates are in `tests/functional/test_model_load.py`; `LibraryTable.empty` gates are in `tests/functional/test_level0_files.py`. Discovery, `path_to_uri`, `uri_to_path`, and `table.add` gates
+`tests/unit/test_table_set.py` until #93. `LibraryTable.load` gates are in `tests/functional/test_model_load.py`; `LibraryTable.empty` gates are in `tests/functional/test_level0_files.py`. Discovery, `path_to_uri`, `uri_to_path`, and registration gates
 are in `tests/functional/test_library_discovery.py`.
 
 ```bash

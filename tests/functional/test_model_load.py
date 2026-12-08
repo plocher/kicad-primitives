@@ -126,7 +126,7 @@ class LibraryTableLoadTests(unittest.TestCase):
                 path.write_text(f"({root} (version 7))\n", encoding="utf-8")
                 table = LibraryTable.load(path)
                 self.assertEqual(table.library_type, kind)
-                self.assertIsNone(table.scope)
+                self.assertFalse(hasattr(table, "scope"))
                 self.assertEqual(table.path, path)
                 self.assertFalse(table.is_modified)
                 self.assertFalse(table.changed_on_disk())
@@ -176,13 +176,15 @@ class LibraryTableLoadTests(unittest.TestCase):
             encoding="utf-8",
         )
         table = LibraryTable.load(path)
-        self.assertIsNone(table.entry("A").included_table)
-        for action in (
-            lambda: table.entry("A").resolved_path,
-            lambda: table.entry("N").included_table,
-        ):
-            with self.assertRaises(LibraryTablesError):
-                action()
+        # A level-0 row carries no root values; resolve with explicit ones.
+        for name in ("resolved_path", "included_table"):
+            self.assertFalse(hasattr(table.entry("A"), name))
+        self.assertEqual(
+            uri_to_path(table.entry("A").uri, {}, base_directory=self.root),
+            self.root / "a.kicad_sym",
+        )
+        with self.assertRaises(LibraryTablesError):
+            uri_to_path(table.entry("N").uri, {})  # relative, no base
 
 
 if __name__ == "__main__":

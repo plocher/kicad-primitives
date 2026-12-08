@@ -303,7 +303,7 @@ The snapshot represents effective registrations, not parity with native repeated
 It expands variables from the explicitly selected project's captured settings, not a discovered sibling project.
 Both relative table includes and leaf URIs use the original project directory as their common logical native working directory.
 The backend receives that CWD explicitly. The package does not change the caller's working directory.
-The level-1 root (`KiCad`, [kicad.md](kicad.md)) uses the same URI resolution and ordered repeated-include rules ([#52](https://github.com/plocher/kicad-primitives/issues/52)). Its base for relative URIs is given to `KiCad.begin`; `KiCad.load` captures the process CWD. The ERC snapshot still walks tables itself; #93 moves it onto the root.
+The level-1 root (`KiCad`, [kicad.md](kicad.md)) uses the same URI resolution and ordered repeated-include rules ([#52](https://github.com/plocher/kicad-primitives/issues/52)). Its base for relative URIs is given to `KiCad.begin`; `KiCad.load` captures the process CWD. The ERC snapshot uses the same level-1 table set and path-variable merge, in a strict mode: a missing or cyclic nested table, an unresolved or remote URI, or a non-native library raises `ErcContextError`.
 Only library URI atoms change to absolute original-context `.kicad_sym` or `.pretty` paths.
 Whole winning leaf rows retain disabled/hidden flags, options, descriptions, and opaque metadata.
 Missing winning libraries remain registered. The package does not remove them or fall back to a global library.

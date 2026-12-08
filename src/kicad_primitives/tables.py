@@ -17,16 +17,11 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import Literal
 
 from lossless_sexpr import ListNode, SourceSpan, TextEdit, apply_edits, parse, quote
 
 from . import _symbol_persist
-
-if TYPE_CHECKING:
-    from .footprints import FootprintLibrary
-    from .kicad import LoadedFootprintLibrary
-    from .symbols import SymbolLibrary
 
 __all__ = [
     "AmbiguousLibraryError",
@@ -56,7 +51,6 @@ _TABLE_ROOT_NAMES: dict[LibraryType, str] = {
     "symbol": "sym_lib_table",
     "footprint": "fp_lib_table",
 }
-_NESTED_ENTRY_TYPE = "Table"
 _LIBRARY_SUFFIXES: dict[LibraryType, str] = {
     "symbol": ".kicad_sym",
     "footprint": ".pretty",
@@ -94,27 +88,6 @@ class LibraryEntry:
     table_path: Path
 
 
-class _TableContext(Protocol):
-    """The level-1 join seam: what a joined table asks of its root."""
-
-    @property
-    def path_variables(self) -> Mapping[str, str]: ...
-
-    @property
-    def base_directory(self) -> Path: ...
-
-    @property
-    def project_directory(self) -> Path | None: ...
-
-    def _table_at(
-        self, path: Path, library_type: LibraryType, scope: LibraryScope
-    ) -> LibraryTable: ...
-
-    def _check_rebind(self, table: LibraryTable, destination: Path) -> None: ...
-
-    def _rebind(self, table: LibraryTable, destination: Path) -> None: ...
-
-
 class LibraryTableLifecycleError(LibraryTablesError, RuntimeError):
     """A table entry handle is stale because its row was deleted."""
 
@@ -133,25 +106,21 @@ def _require_table_text(label: str, value: str, *, allow_empty: bool = False) ->
 class LibraryTable:
     """One physical table file with buffered source and explicit persistence.
 
-    Load one file with :meth:`load`, or make one with :meth:`empty`. A table
-    that joins a root (:meth:`kicad_primitives.kicad.KiCad.begin`) also knows
-    its scope and the path variables that resolve its URIs.
+    Load one file with :meth:`load`, or make one with :meth:`empty`. A level-0
+    table carries no membership: which root it joined, and its scope, are
+    kept by the level-1 root (:class:`kicad_primitives.kicad.KiCad`).
     """
 
     def __init__(
         self,
-        context: _TableContext | None,
         path: Path,
         library_type: LibraryType,
-        scope: LibraryScope | None,
         *,
         read: tuple[_symbol_persist.Fingerprint, bytes, int] | None = None,
         empty: bool = False,
     ) -> None:
-        self._context = context
         self._path = path
         self._library_type = library_type
-        self._scope = scope
         # None: the file did not exist when read; save creates it.
         self._fingerprint: _symbol_persist.Fingerprint | None = None
         self._mode = 0o600
@@ -178,12 +147,9 @@ class LibraryTable:
 
         *path* is a filesystem path. The library type comes from the file's
         root (``sym_lib_table`` or ``fp_lib_table``). Every call reads the
-        file again and returns a new, independent object (ADR 0010). A loaded
-        table has no :attr:`scope` and no path variables until it joins a
-        root, so :attr:`TableEntry.resolved_path`,
-        :attr:`TableEntry.included_table`, and :meth:`add` raise
-        :class:`LibraryTablesError` on it; :func:`uri_to_path` resolves a URI
-        from explicit values.
+        file again and returns a new, independent object (ADR 0010). A table
+        has no path variables; :func:`uri_to_path` resolves a row's URI from
+        explicit values, and a root resolves it with its own.
 
         Raises:
             FileNotFoundError: the file does not exist.
@@ -200,11 +166,7 @@ class LibraryTable:
             ) from exc
         library_type = _library_type_of(text, location)
         return cls(
-            None,
-            location,
-            library_type,
-            None,
-            read=(fingerprint, raw, info.st_mode & 0o7777),
+            location, library_type, read=(fingerprint, raw, info.st_mode & 0o7777)
         )
 
     @classmethod
@@ -214,7 +176,7 @@ class LibraryTable:
         """Make an empty table model for *path* without reading or writing the disk.
 
         *library_type* is ``"symbol"`` or ``"footprint"``. The table has no
-        entries and no :attr:`scope`, like a table from :meth:`load`. Use it
+        entries, like a table from :meth:`load`. Use it
         when the file does not exist, for example a project with no
         ``sym-lib-table``. :meth:`save` creates the file.
 
@@ -223,7 +185,7 @@ class LibraryTable:
         """
         _require_library_type(library_type)
         location = Path(path).expanduser().absolute()
-        return cls(None, location, library_type, None, empty=True)
+        return cls(location, library_type, empty=True)
 
     def _accept_source(self, source: str, *, removed: TableEntry | None = None) -> None:
         records = _records_from_source(
@@ -243,23 +205,10 @@ class LibraryTable:
         self._entries = tuple(handles)
         self._modified = True
 
-    def _require_context(self) -> _TableContext:
-        if self._context is None:
-            raise LibraryTablesError(
-                "Table is not joined to a root; use uri_to_path() with explicit "
-                f"values, or join it with KiCad.begin(): {self._path}"
-            )
-        return self._context
-
     @property
     def library_type(self) -> LibraryType:
         """Symbol or footprint identity of this physical table."""
         return self._library_type
-
-    @property
-    def scope(self) -> LibraryScope | None:
-        """``"global"`` or ``"project"`` once joined to a root; ``None`` alone."""
-        return self._scope
 
     @property
     def path(self) -> Path:
@@ -343,48 +292,6 @@ class LibraryTable:
         self._accept_source(source)
         return self._entries[-1]
 
-    def add(
-        self,
-        library: SymbolLibrary | FootprintLibrary | LoadedFootprintLibrary,
-        nickname: str | None = None,
-    ) -> TableEntry:
-        """Register *library* on this joined table, in memory (ADR 0010 D4).
-
-        *nickname* defaults to the library's name, as KiCad does: the file
-        stem of a ``.kicad_sym``, or the ``.pretty`` directory name without
-        its suffix. The URI takes the form that fits this table's scope
-        (:func:`path_to_uri`): ``${KIPRJMOD}/...`` for a library under the
-        project directory of a project table; else the longest matching
-        absolute path variable; else the absolute path. The table file does
-        not change until :meth:`save`.
-
-        Raises:
-            LibraryTablesError: the table is not joined to a root.
-            TypeError: *library* is not a library of this table's type.
-            ValueError: the nickname is empty or already in this table.
-        """
-        from .footprints import FootprintLibrary
-        from .kicad import LoadedFootprintLibrary
-        from .symbols import SymbolLibrary
-
-        context = self._require_context()
-        if self.library_type == "symbol":
-            if not isinstance(library, SymbolLibrary):
-                raise TypeError("A symbol table registers a SymbolLibrary")
-            location, default = library.path, library.path.stem
-        else:
-            if not isinstance(library, FootprintLibrary | LoadedFootprintLibrary):
-                raise TypeError("A footprint table registers a footprint library")
-            location, default = library.path, library.name
-        uri = path_to_uri(
-            location,
-            context.path_variables,
-            project_directory=(
-                context.project_directory if self.scope == "project" else None
-            ),
-        )
-        return self.add_entry(default if nickname is None else nickname, uri)
-
     def to_bytes(self) -> bytes:
         """Preview full pending source, including opaque metadata and row flags."""
         return self._source.encode("utf-8")
@@ -419,8 +326,6 @@ class LibraryTable:
         :meth:`changed_on_disk` for that.
         """
         destination = Path(path).expanduser().absolute()
-        if self._context is not None:
-            self._context._check_rebind(self, destination)
         output = self.to_bytes()
         written = _symbol_persist.save_new_source(
             destination,
@@ -428,10 +333,7 @@ class LibraryTable:
             mode=_symbol_persist.current_mode(self._path, self._mode),
             unsupported_error=InvalidLibraryTableError,
         )
-        if self._context is not None:
-            self._context._rebind(self, destination)
-        else:
-            self._path = destination
+        self._path = destination
         self._fingerprint = _symbol_persist.Fingerprint.of(output, written)
         self._modified = False
 
@@ -484,34 +386,6 @@ class TableEntry:
     def descr(self) -> str:
         """Current description text."""
         return self._record().get("descr", "")
-
-    @property
-    def resolved_path(self) -> Path:
-        """The URI resolved with the root's path variables and base directory.
-
-        Raises:
-            LibraryTablesError: the table is not joined to a root (use
-                :func:`uri_to_path` with explicit values), or the URI is
-                relative and the root has no base directory.
-        """
-        context = self._table._require_context()
-        return uri_to_path(
-            self.uri, context.path_variables, base_directory=context.base_directory
-        )
-
-    @property
-    def included_table(self) -> LibraryTable | None:
-        """The nested table model of a ``Table`` row in the same root, else ``None``.
-
-        Raises:
-            LibraryTablesError: a ``Table`` row of a table not joined to a root.
-        """
-        if self.entry_type != _NESTED_ENTRY_TYPE:
-            return None
-        context = self._table._require_context()
-        scope = self._table.scope
-        assert scope is not None  # A table in a context always has a scope.
-        return context._table_at(self.resolved_path, self._table.library_type, scope)
 
     def rename(self, nickname: str) -> None:
         """Rename this direct registration in memory, retaining row flags and metadata."""
@@ -704,12 +578,6 @@ def _expand_library_uri(uri: str, path_variables: Mapping[str, str]) -> str:
             break
         expanded = replaced
     return expanded
-
-
-def _resolve_entry_path(
-    *, uri: str, base_directory: Path | None, path_variables: Mapping[str, str]
-) -> Path:
-    return uri_to_path(uri, path_variables, base_directory=base_directory)
 
 
 def _records_from_source(
