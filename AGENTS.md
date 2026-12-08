@@ -96,7 +96,7 @@ Policy (connectivity verification, backup, ERC, discovery roots, URI style, peer
 Every artifact has one sequence: load, read, modify, save (ADR 0010). `validate()` is public, runs no KiCad, and is not a hidden step of `save()`. `is_modified` is a setter-maintained flag.
 Connectivity verification is a client sequence: `before = project.netlist()`, edit, `after = project.netlist()`, `before == after`. The package does not predict or excuse expected electrical changes.
 Peer locks are a query (`is_locked`, `lock_file`), not a write guard.
-Footprint libraries are two levels: a directory with cached `summaries` and explicit `refresh()`, plus per-file `Footprint` artifacts. ADR 0010 removes their `on_close` choice. Delete, rename, create, and copy are immediate directory operations.
+Footprint libraries are two levels: a directory with cached `summaries` and explicit `refresh()`, plus per-file `Footprint` artifacts. ADR 0010 removes their `on_close` choice. Delete and rename are immediate directory operations at level 0; create and copy are level-0 sequences.
 `update_from_library(library, name)` replaces a project's embedded copy with the library definition, in memory; the family covers symbols, footprints (#34), and worksheets (future).
 The composite operations that predated ADR 0009 were split by ADR 0011 (#75, PR #81). The removed checks were removed, not moved into recipes.
 

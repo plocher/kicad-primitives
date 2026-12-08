@@ -21,6 +21,19 @@ class FootprintLibraryError(Exception):
     """Base error for footprint-library operations."""
 
 
+class FootprintRenameError(FootprintLibraryError, OSError):
+    """A rename deleted the old file but could not write the new one.
+
+    Nothing is lost silently: :attr:`content` holds the renamed bytes and
+    :attr:`path` the file that should hold them. The cause is chained.
+    """
+
+    def __init__(self, message: str, *, path: Path, content: bytes) -> None:
+        super().__init__(message)
+        self.path = path
+        self.content = content
+
+
 class InvalidFootprintError(FootprintLibraryError, ValueError):
     """A file is not a structurally valid supported footprint."""
 
@@ -186,6 +199,7 @@ __all__ = [
     "FootprintAttribute",
     "FootprintFailure",
     "FootprintLibraryError",
+    "FootprintRenameError",
     "FootprintSummary",
     "InvalidFootprintError",
     "Pad",

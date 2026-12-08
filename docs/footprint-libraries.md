@@ -7,7 +7,7 @@ A `.pretty` library is a directory of independent `.kicad_mod` files, not one fi
 This page is level 0 (ADR 0010 D3): one file and one model, one job per call.
 
 - `kicad_primitives.footprints.Footprint` is one file: load, read, modify, and a bare `save()`. `validate()` and `changed_on_disk()` are separate calls.
-- `kicad_primitives.footprints.FootprintLibrary` is the directory: its table of contents (names, summaries, files that failed to read), an explicit re-read, and delete of one file.
+- `kicad_primitives.footprints.FootprintLibrary` is the directory: its table of contents (names, summaries, files that failed to read), an explicit re-read, and delete and rename of one file.
 
 Library membership is not a level-0 fact. "Footprint `bar` is in library `baz`" means only that `bar.kicad_mod` is in `baz.pretty`; nobody has to have `baz` loaded (owner, #100). Live footprints per library, a library-wide edit mark, and handle updates on rename and delete are level 1: `LoadedFootprintLibrary` ([kicad.md](kicad.md#footprint-libraries)).
 Nothing here runs KiCad, verifies connectivity, archives, or checks peer locks.
@@ -16,8 +16,8 @@ The package remains pre-alpha (`0.0.0` informational).
 ## Surface (ADR 0006 A)
 
 - **Supported, `Footprint`:** `Footprint.load(path)`, a new independent model on every call; `Footprint.empty(path)` for a new file; immutable `Pad` values; `pad_count`, `unique_pad_count`, and `matches_filters`; attribute set, add, and delete; `validate()`; `changed_on_disk()`; bare `save()`; `save_as(path)`.
-- **Supported, `FootprintLibrary`:** `load(path)` of a directory, a new independent model on every call; cached `summaries` and `summary(name)`; per-file `failures`; explicit `refresh()`; `delete(name)`.
-- **Sequences, not primitives:** create, copy, and rename (see [Create, copy, rename](#create-copy-rename)).
+- **Supported, `FootprintLibrary`:** `load(path)` of a directory, a new independent model on every call; cached `summaries` and `summary(name)`; per-file `failures`; explicit `refresh()`; `delete(name)`; `rename(old, new)`.
+- **Sequences, not primitives:** create and copy (see [Create and copy](#create-and-copy)).
 - **Defined, explicit failure:** edits, `validate()`, and writes on any format other than `20260206`; future formats on read; links and read-only files on same-location save; an existing `save_as` destination; ambiguous attribute identity; invalid names.
 - **Deferred past 1.0:** pad, graphics, 3D-model, and geometry editing; fuzzy search scoring; lineage comparison (consumer logic or [#34](https://github.com/plocher/kicad-primitives/issues/34)); SVG export of footprints through this surface.
 - A model has no `close()`, `discard()`, `with`, or `on_close`.
@@ -132,9 +132,22 @@ library.delete("New_Part")
 
 `delete(name)` removes `<name>.kicad_mod` from the directory now and drops its row from the table of contents. It sets no edit mark. A loaded `Footprint` model of that file is not told: its `changed_on_disk()` becomes true, and a later `save()` writes the file again. A missing file raises `KeyError`; a name with a path separator, `:`, NUL, or surrounding whitespace raises `ValueError`.
 
-### Create, copy, rename
+### Rename
 
-These are sequences of the calls above, not primitives (owner, #100). At level 1, `LoadedFootprintLibrary.rename` and `delete` also update live footprints ([kicad.md](kicad.md#footprint-libraries)); create and copy have no level-1 form.
+```python
+library.rename("R_0603_Custom", "R_0603_Mine")
+library.rename("r_0603_mine", "R_0603_Mine")   # a case-only rename works too
+```
+
+`rename(old, new)` follows KiCad's rename of a footprint that is not open (`pcbnew/tools/footprint_editor_control.cpp`, `FOOTPRINT_EDITOR_CONTROL::RenameFootprint`): it reads the old file, sets the internal name to the new name and a Value that equalled the old name to the new name, deletes the old file, and then writes the new file atomically with the old permission mode. The delete comes first, so a case-only rename works on a case-insensitive file system, where both names are one file. Other bytes are preserved. The table of contents follows at once.
+
+- A missing old file raises `KeyError`. A different file that already has the new name raises `FileExistsError`. An old file that does not read as a footprint raises its parse error. In these cases nothing changes.
+- If the write fails after the delete, `FootprintRenameError` (a `FootprintLibraryError` and an `OSError`) carries the renamed bytes in `content` and the target in `path`, with the cause chained. Nothing is lost silently.
+- Rename touches no loaded `Footprint` model. A model of the old file keeps its path; its `changed_on_disk()` becomes true. At level 1, `LoadedFootprintLibrary.rename` updates live footprints ([kicad.md](kicad.md#footprint-libraries)).
+
+### Create and copy
+
+These are sequences of the calls above, not primitives (owner, #100).
 
 ```python
 pretty = library.path
@@ -145,18 +158,12 @@ Footprint.empty(pretty / "New_Part.kicad_mod").save_as(pretty / "New_Part.kicad_
 # Copy: load, then save-as. The destination can be in any directory.
 Footprint.load(pretty / "R_0603_1608Metric.kicad_mod").save_as(pretty / "R_0603_Custom.kicad_mod")
 
-# Rename: load, save-as, then delete the old file.
-footprint = Footprint.load(pretty / "R_0603_Custom.kicad_mod")
-footprint.save_as(pretty / "R_0603_Mine.kicad_mod")
-library.delete("R_0603_Custom")
-
 library.refresh()   # the table of contents sees the new files
 ```
 
-- Create with `save_as` refuses an existing file, as the earlier `create` did. `Footprint.empty(path).save()` writes over an existing file, because a bare save checks nothing.
-- Copy and rename take the internal-name rewrite from `save_as`: the new stem becomes the internal name, and a Value that equalled the old stem follows it, as KiCad's duplicate and rename do. Other bytes are preserved.
+- Create with `save_as` refuses an existing file. `Footprint.empty(path).save()` writes over an existing file, because a bare save checks nothing.
+- Copy takes the internal-name rewrite from `save_as`: the new stem becomes the internal name, and a Value that equalled the old stem follows it, as KiCad's duplicate does. Other bytes are preserved.
 - Copy reads the file on disk. To copy a model's pending edits instead, call `save_as` on that model.
-- Rename writes the new file before it deletes the old one. If the delete fails, both files exist and `refresh()` lists both; nothing is lost.
 
 ### No close
 
@@ -191,9 +198,9 @@ uv run ruff format --check src tests
 uv run mypy --strict --follow-untyped-imports src/kicad_primitives
 ```
 
-Fixtures are hand-written format-20260206 files in `tests/fixtures/footprints/Fixture.pretty` (NPTH, mechanical `MP`, ganged `A1_B12`, oval drill, paste-only pad, mismatched internal name, legacy format, future format, broken file). Load, table-of-contents, delete, and create/copy/rename sequence gates are in `tests/functional/test_footprint_libraries.py`; edit and persistence gates in `tests/functional/test_footprint_persistence.py`. The EagleLib2KiCad enumeration assertions (stem identity, sorted listing, raw pad count) are lifted there.
+Fixtures are hand-written format-20260206 files in `tests/fixtures/footprints/Fixture.pretty` (NPTH, mechanical `MP`, ganged `A1_B12`, oval drill, paste-only pad, mismatched internal name, legacy format, future format, broken file). Load, table-of-contents, delete, rename, and create/copy sequence gates are in `tests/functional/test_footprint_libraries.py`; edit and persistence gates in `tests/functional/test_footprint_persistence.py`. The EagleLib2KiCad enumeration assertions (stem identity, sorted listing, raw pad count) are lifted there.
 
-The opt-in native gate takes explicit `.pretty` paths, a new output directory, and an explicit `--kicad-cli`. It edits, and runs the create, copy, and rename sequences, in a disposable copy, and then renders the copy with `kicad-cli fp export svg`:
+The opt-in native gate takes explicit `.pretty` paths, a new output directory, and an explicit `--kicad-cli`. It edits, runs the create and copy sequences, and renames, in a disposable copy, and then renders the copy with `kicad-cli fp export svg`:
 
 ```bash
 python tests/verify_footprint_libraries.py \

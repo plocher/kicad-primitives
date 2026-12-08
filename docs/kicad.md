@@ -111,7 +111,7 @@ library.delete("R_0603_Mine")                         # drops it from the live s
 - `footprints` lists the live footprints; `is_modified` tells whether any has an edit mark.
 - `rename(old, new)` follows KiCad: it writes the new file from the old file on disk, with the internal name and a matching Value rewritten, then deletes the old file. A live footprint is rebound to the new path with the same rewrite in its pending content; its edit mark does not change. The rename does not compare the disk file with the file that the live footprint read; call `footprint.changed_on_disk()` first when that matters.
 - `delete(name)` deletes the file and drops the live footprint. The dropped object stays a valid level-0 model; its `save()` would write the file again.
-- Create and copy are level-0 sequences ([footprint-libraries.md](footprint-libraries.md#create-copy-rename)).
+- Create and copy are level-0 sequences ([footprint-libraries.md](footprint-libraries.md#create-and-copy)).
 
 ## Limits
 
