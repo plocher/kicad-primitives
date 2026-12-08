@@ -313,17 +313,17 @@ class Footprint:
         self._fingerprint = Fingerprint.of(output, written)
         self._modified = False
 
-    def _rebind_renamed(
-        self, destination: Path, old_name: str, new_name: str, written: bytes
-    ) -> None:
-        """Level-1 rename support: apply KiCad's name rewrite to pending content.
+    def _apply_rename(self, destination: Path, old_name: str, new_name: str) -> None:
+        """Level-1 seam: KiCad's in-memory rename of an open footprint.
 
-        The file at *destination* holds *written*. The edit mark is unchanged.
+        Rewrite the internal name and a Value equal to *old_name*, bind to
+        *destination*, and set the edit mark. Nothing is written.
         """
         pending = _footprint_parse.renamed_source(self._source, old_name, new_name)
         self._source = _footprint_parse.read_source(pending.encode("utf-8"))
         self._path = destination
-        self._fingerprint = Fingerprint.of(written)
+        self._fingerprint = None
+        self._modified = True
 
 
 def _check_destination(target: Path) -> None:

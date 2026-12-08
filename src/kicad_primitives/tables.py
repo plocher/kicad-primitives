@@ -17,8 +17,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from lossless_sexpr import ListNode, SourceSpan, TextEdit, apply_edits, parse, quote
 
@@ -95,6 +94,27 @@ class LibraryEntry:
     table_path: Path
 
 
+class _TableContext(Protocol):
+    """The level-1 join seam: what a joined table asks of its root."""
+
+    @property
+    def path_variables(self) -> Mapping[str, str]: ...
+
+    @property
+    def base_directory(self) -> Path: ...
+
+    @property
+    def project_directory(self) -> Path | None: ...
+
+    def _table_at(
+        self, path: Path, library_type: LibraryType, scope: LibraryScope
+    ) -> LibraryTable: ...
+
+    def _check_rebind(self, table: LibraryTable, destination: Path) -> None: ...
+
+    def _rebind(self, table: LibraryTable, destination: Path) -> None: ...
+
+
 class LibraryTableLifecycleError(LibraryTablesError, RuntimeError):
     """A table entry handle is stale because its row was deleted."""
 
@@ -120,7 +140,7 @@ class LibraryTable:
 
     def __init__(
         self,
-        context: _TableSet | None,
+        context: _TableContext | None,
         path: Path,
         library_type: LibraryType,
         scope: LibraryScope | None,
@@ -223,7 +243,7 @@ class LibraryTable:
         self._entries = tuple(handles)
         self._modified = True
 
-    def _require_context(self) -> _TableSet:
+    def _require_context(self) -> _TableContext:
         if self._context is None:
             raise LibraryTablesError(
                 "Table is not joined to a root; use uri_to_path() with explicit "
@@ -544,157 +564,6 @@ class TableEntry:
         self._table._accept_source(source, removed=self)
 
 
-class _TableSet:
-    """The level-1 set of joined tables, with KiCad's include rule (ADR 0010 D4).
-
-    Built from given values only. Primary tables join explicitly; a nested
-    ``Table`` row loads its file on first use. Project scope shadows global
-    scope, and the last expanded leaf of a nickname wins inside a scope.
-    """
-
-    def __init__(
-        self,
-        *,
-        path_variables: Mapping[str, str],
-        base_directory: Path | None,
-        project_directory: Path | None = None,
-    ) -> None:
-        self._path_variables = dict(path_variables)
-        self._base_directory = base_directory
-        self._project_directory = project_directory
-        self._physical_tables: dict[tuple[Path, LibraryType], LibraryTable] = {}
-        self._primary_tables: dict[tuple[LibraryType, LibraryScope], LibraryTable] = {}
-
-    @property
-    def path_variables(self) -> Mapping[str, str]:
-        return MappingProxyType(self._path_variables)
-
-    @property
-    def base_directory(self) -> Path | None:
-        return self._base_directory
-
-    @property
-    def project_directory(self) -> Path | None:
-        return self._project_directory
-
-    def join(self, table: LibraryTable, scope: LibraryScope) -> None:
-        """Join *table* as the primary table of its type in *scope*."""
-        if not isinstance(table, LibraryTable):
-            raise TypeError("Expected a LibraryTable")
-        _require_scope(scope)
-        if table._context is not None:
-            raise ValueError(f"Table is already joined to a root: {table.path}")
-        key = (table.library_type, scope)
-        if key in self._primary_tables:
-            raise ValueError(f"A {scope} {table.library_type} table is already joined")
-        table._context = self
-        table._scope = scope
-        self._physical_tables[(table.path.resolve(), table.library_type)] = table
-        self._primary_tables[key] = table
-
-    def primary(self, library_type: LibraryType, scope: LibraryScope) -> LibraryTable:
-        return self._primary_tables[(library_type, scope)]
-
-    def _scopes(self, library_type: LibraryType) -> tuple[LibraryScope, ...]:
-        return tuple(
-            scope
-            for scope in ("global", "project")
-            if (library_type, scope) in self._primary_tables
-        )
-
-    def _table_at(
-        self, path: Path, library_type: LibraryType, scope: LibraryScope
-    ) -> LibraryTable:
-        for opened in self._physical_tables.values():
-            if opened.path == path.absolute() and opened.library_type == library_type:
-                return opened
-        key = (path.resolve(), library_type)
-        if key not in self._physical_tables:
-            self._physical_tables[key] = LibraryTable(self, path, library_type, scope)
-        return self._physical_tables[key]
-
-    def tables(self, library_type: LibraryType) -> tuple[LibraryTable, ...]:
-        """Every table in include order, each once: primaries, then nested files."""
-        found: list[LibraryTable] = []
-
-        def visit(table: LibraryTable, active: frozenset[Path]) -> None:
-            key = table.path.resolve()
-            if key in active:
-                return
-            if table not in found:
-                found.append(table)
-            for entry in table.entries:
-                if entry.entry_type != _NESTED_ENTRY_TYPE:
-                    continue
-                nested = self._nested(entry, library_type)
-                if nested is not None:
-                    visit(nested, active | {key})
-
-        for scope in self._scopes(library_type):
-            visit(self._primary_tables[(library_type, scope)], frozenset())
-        return tuple(found)
-
-    def _nested(
-        self, entry: TableEntry, library_type: LibraryType
-    ) -> LibraryTable | None:
-        scope = entry._table.scope
-        assert scope is not None  # A joined table always has a scope.
-        path = uri_to_path(
-            entry.uri, self._path_variables, base_directory=self._base_directory
-        )
-        if path.is_file() or (path.resolve(), library_type) in self._physical_tables:
-            return self._table_at(path, library_type, scope)
-        return None
-
-    def leaves(self, library_type: LibraryType) -> list[LibraryEntry]:
-        """Leaf libraries after nested ``Table`` expansion, global then project."""
-        entries: list[LibraryEntry] = []
-        for scope in self._scopes(library_type):
-            entries.extend(
-                _expand_table_file(
-                    table_path=self._primary_tables[(library_type, scope)].path,
-                    library_type=library_type,
-                    scope=scope,
-                    base_directory=self._base_directory,
-                    path_variables=self._path_variables,
-                    active=set(),
-                    context=self,
-                )
-            )
-        return entries
-
-    def resolve(self, nickname: str, library_type: LibraryType) -> LibraryEntry:
-        """One leaf by nickname: project over global; the last leaf wins in a scope."""
-        if not isinstance(nickname, str):
-            raise TypeError("Nickname must be a string")
-        key = nickname.strip()
-        if not key:
-            raise ValueError("Nickname cannot be empty")
-        by_scope: dict[LibraryScope, list[LibraryEntry]] = {
-            "global": [],
-            "project": [],
-        }
-        for entry in self.leaves(library_type):
-            if entry.nickname == key:
-                by_scope[entry.scope].append(entry)
-        winners = by_scope["project"] or by_scope["global"]
-        if not winners:
-            raise MissingLibraryError(key)
-        return winners[-1]
-
-    def _check_rebind(self, table: LibraryTable, destination: Path) -> None:
-        other = self._physical_tables.get((destination.resolve(), table.library_type))
-        if other is not None and other is not table:
-            raise ValueError("Destination already belongs to another joined table")
-
-    def _rebind(self, table: LibraryTable, destination: Path) -> None:
-        for key, opened in tuple(self._physical_tables.items()):
-            if opened is table:
-                del self._physical_tables[key]
-        table._path = destination
-        self._physical_tables[(destination.resolve(), table.library_type)] = table
-
-
 def uri_to_path(
     uri: str,
     path_variables: Mapping[str, str],
@@ -824,103 +693,6 @@ def _require_library_type(library_type: LibraryType) -> None:
         raise ValueError(f"Unsupported library_type: {library_type!r}")
 
 
-def _require_scope(scope: LibraryScope) -> None:
-    if scope not in ("global", "project"):
-        raise ValueError(f"Unsupported scope: {scope!r}")
-
-
-def _merge_path_variables(
-    *,
-    settings_variables: Mapping[str, str],
-    config_home: Path,
-    environment: Mapping[str, str],
-    project_variables: Mapping[str, str] | None = None,
-    project_directory: Path | None = None,
-) -> dict[str, str]:
-    """Merge KiCad path variables from given values, in a documented order.
-
-    Order (later wins on the same key):
-    1. ``kicad_common.json`` ``environment.vars``
-    2. project ``text_variables``
-    3. synthetic ``KIPRJMOD`` / ``KICAD_CONFIG_HOME``
-    4. versioned directory aliases derived from model-dir roots
-    5. *environment* keys starting with ``KICAD`` plus ``KIPRJMOD``
-    6. aliases again so environment roots still fill companion dirs
-    """
-    variables: dict[str, str] = dict(settings_variables)
-    variables.update(project_variables or {})
-    if project_directory is not None:
-        variables["KIPRJMOD"] = str(project_directory)
-    else:
-        variables.setdefault("KIPRJMOD", "")
-    variables.setdefault("KICAD_CONFIG_HOME", str(config_home))
-    major_version = _config_major_version(config_home)
-    _apply_kicad_directory_aliases(variables, major_version=major_version)
-    for key, value in environment.items():
-        if key.startswith("KICAD") or key == "KIPRJMOD":
-            variables[key] = value
-    _apply_kicad_directory_aliases(variables, major_version=major_version)
-    return variables
-
-
-def _config_major_version(config_home: Path) -> str:
-    match = re.search(r"(\d+)(?:\.\d+)?$", config_home.name)
-    if match is None:
-        return ""
-    return match.group(1)
-
-
-def _apply_kicad_directory_aliases(
-    variables: dict[str, str],
-    *,
-    major_version: str,
-) -> None:
-    model_roots = _kicad_share_roots_from_model_vars(variables)
-    current_root = model_roots.get(major_version, "")
-    if not current_root and model_roots:
-        current_root = model_roots[max(model_roots)]
-
-    if major_version and current_root:
-        variables.setdefault(
-            f"KICAD{major_version}_SYMBOL_DIR",
-            str(Path(current_root) / "symbols"),
-        )
-        variables.setdefault(
-            f"KICAD{major_version}_FOOTPRINT_DIR",
-            str(Path(current_root) / "footprints"),
-        )
-
-    if major_version:
-        versioned_symbol_key = f"KICAD{major_version}_SYMBOL_DIR"
-        versioned_footprint_key = f"KICAD{major_version}_FOOTPRINT_DIR"
-        if versioned_symbol_key in variables:
-            variables.setdefault("KICAD_SYMBOL_DIR", variables[versioned_symbol_key])
-        if versioned_footprint_key in variables:
-            variables.setdefault(
-                "KICAD_FOOTPRINT_DIR", variables[versioned_footprint_key]
-            )
-        if "KICAD_SYMBOL_DIR" in variables:
-            variables.setdefault(versioned_symbol_key, variables["KICAD_SYMBOL_DIR"])
-        if "KICAD_FOOTPRINT_DIR" in variables:
-            variables.setdefault(
-                versioned_footprint_key, variables["KICAD_FOOTPRINT_DIR"]
-            )
-
-
-def _kicad_share_roots_from_model_vars(variables: Mapping[str, str]) -> dict[str, str]:
-    roots: dict[str, str] = {}
-    for key, raw_value in variables.items():
-        match = re.fullmatch(r"KICAD(\d+)_MODEL_DIR", key)
-        if match is None:
-            continue
-        model_dir = Path(raw_value).expanduser()
-        folder_name = model_dir.name.casefold().rstrip("/")
-        if folder_name != "3dmodels":
-            continue
-        roots[match.group(1)] = str(model_dir.parent)
-    return roots
-
-
 def _expand_library_uri(uri: str, path_variables: Mapping[str, str]) -> str:
     expanded = uri
     for _ in range(32):
@@ -938,68 +710,6 @@ def _resolve_entry_path(
     *, uri: str, base_directory: Path | None, path_variables: Mapping[str, str]
 ) -> Path:
     return uri_to_path(uri, path_variables, base_directory=base_directory)
-
-
-def _expand_table_file(
-    *,
-    table_path: Path,
-    library_type: LibraryType,
-    scope: LibraryScope,
-    base_directory: Path | None,
-    path_variables: Mapping[str, str],
-    active: set[Path],
-    context: _TableSet,
-) -> list[LibraryEntry]:
-    resolved_table = table_path.resolve()
-    if resolved_table in active:
-        return []
-    # Only current ancestry counts as a cycle; completed includes replay later.
-    active = active | {resolved_table}
-    physical = context._table_at(table_path, library_type, scope)
-    records = physical._records
-    entries: list[LibraryEntry] = []
-    for record in records:
-        nickname = record.get("name", "").strip()
-        uri = record.get("uri", "")
-        entry_type = record.get("type", "")
-        if not nickname or not uri:
-            continue
-        resolved_path = _resolve_entry_path(
-            uri=uri,
-            base_directory=base_directory,
-            path_variables=path_variables,
-        )
-        if entry_type == _NESTED_ENTRY_TYPE:
-            if (
-                resolved_path.is_file()
-                or (resolved_path.resolve(), library_type) in context._physical_tables
-            ):
-                entries.extend(
-                    _expand_table_file(
-                        table_path=resolved_path,
-                        library_type=library_type,
-                        scope=scope,
-                        base_directory=base_directory,
-                        path_variables=path_variables,
-                        active=active,
-                        context=context,
-                    )
-                )
-            continue
-        entries.append(
-            LibraryEntry(
-                library_type=library_type,
-                scope=scope,
-                nickname=nickname,
-                uri=uri,
-                entry_type=entry_type or "KiCad",
-                options=record.get("options", ""),
-                descr=record.get("descr", ""),
-                resolved_path=resolved_path,
-                table_path=resolved_table,
-            )
-        )
-    return entries
 
 
 def _records_from_source(

@@ -3,7 +3,7 @@
 - :func:`kicad_version` and :func:`config_dir` combine the level-0 pieces of
   :mod:`kicad_primitives.settings` by KiCad's rules.
 - :class:`KiCad` is the root model. :meth:`KiCad.begin` joins loaded parts
-  and reads nothing; :meth:`KiCad.load` is the convenience built on it.
+  and loads no files; :meth:`KiCad.load` is the convenience built on it.
 - :class:`SymbolLibraries` and :class:`FootprintLibraries` reach libraries
   through the model: by nickname on first use, or by path.
 - :class:`LoadedFootprintLibrary` is a footprint library inside the model:
@@ -14,14 +14,13 @@ from __future__ import annotations
 
 import os
 import re
-import stat
 from collections.abc import Mapping
 from os import PathLike
 from pathlib import Path
+from types import MappingProxyType
 from typing import Generic, TypeVar
 
-from . import _footprint_parse, _symbol_persist
-from .footprints import Footprint, FootprintLibrary, _require_name
+from .footprints import Footprint, FootprintLibrary
 from .settings import (
     TARGET_KICAD_VERSION,
     KicadCliConfigError,
@@ -36,10 +35,11 @@ from .symbols import SymbolLibrary
 from .tables import (
     InvalidLibraryTableError,
     LibraryEntry,
+    LibraryScope,
     LibraryTable,
     LibraryType,
-    _merge_path_variables,
-    _TableSet,
+    MissingLibraryError,
+    uri_to_path,
 )
 
 __all__ = [
@@ -122,6 +122,273 @@ def config_dir(
     """
     chosen = kicad_version(version, kicad_cli=kicad_cli, use_cache=use_cache)
     return (_config_base() / chosen).resolve()
+
+
+class _TableSet:
+    """The level-1 set of joined tables, with KiCad's include rule (ADR 0010 D4).
+
+    Built from the public level-0 table API. Primary tables join
+    explicitly; a nested ``Table`` row loads its file on first use. Project
+    scope shadows global scope, and the last expanded leaf of a nickname
+    wins inside a scope. Relative includes and leaves use one base
+    directory, never the table's own directory (#52).
+    """
+
+    def __init__(
+        self,
+        *,
+        path_variables: Mapping[str, str],
+        base_directory: Path,
+        project_directory: Path | None = None,
+    ) -> None:
+        self._path_variables = dict(path_variables)
+        self._base_directory = base_directory
+        self._project_directory = project_directory
+        self._physical: dict[tuple[Path, LibraryType], LibraryTable] = {}
+        self._primary: dict[tuple[LibraryType, LibraryScope], LibraryTable] = {}
+
+    @property
+    def path_variables(self) -> Mapping[str, str]:
+        return MappingProxyType(self._path_variables)
+
+    @property
+    def base_directory(self) -> Path:
+        return self._base_directory
+
+    @property
+    def project_directory(self) -> Path | None:
+        return self._project_directory
+
+    def _attach(self, table: LibraryTable, scope: LibraryScope) -> None:
+        table._context = self  # the join seam of a level-0 table
+        table._scope = scope
+        self._physical[(table.path.resolve(), table.library_type)] = table
+
+    def join(self, table: LibraryTable, scope: LibraryScope) -> None:
+        """Join *table* as the primary table of its type in *scope*."""
+        if not isinstance(table, LibraryTable):
+            raise TypeError("Expected a LibraryTable")
+        if scope not in ("global", "project"):
+            raise ValueError(f"Unsupported scope: {scope!r}")
+        if table.scope is not None:
+            raise ValueError(f"Table is already joined to a root: {table.path}")
+        key = (table.library_type, scope)
+        if key in self._primary:
+            raise ValueError(f"A {scope} {table.library_type} table is already joined")
+        self._attach(table, scope)
+        self._primary[key] = table
+
+    def primary(self, library_type: LibraryType, scope: LibraryScope) -> LibraryTable:
+        return self._primary[(library_type, scope)]
+
+    def _scopes(self, library_type: LibraryType) -> tuple[LibraryScope, ...]:
+        order: tuple[LibraryScope, ...] = ("global", "project")
+        return tuple(s for s in order if (library_type, s) in self._primary)
+
+    def _table_at(
+        self, path: Path, library_type: LibraryType, scope: LibraryScope
+    ) -> LibraryTable:
+        key = (path.resolve(), library_type)
+        table = self._physical.get(key)
+        if table is None:
+            table = LibraryTable.load(path)
+            if table.library_type != library_type:
+                raise InvalidLibraryTableError(
+                    f"Nested table has the wrong type: {path}"
+                )
+            self._attach(table, scope)
+        return table
+
+    def _nested(self, table: LibraryTable, uri: str) -> LibraryTable | None:
+        path = uri_to_path(
+            uri, self._path_variables, base_directory=self._base_directory
+        )
+        known = (path.resolve(), table.library_type) in self._physical
+        if not (known or path.is_file()):
+            return None
+        assert table.scope is not None  # a joined table always has a scope
+        return self._table_at(path, table.library_type, table.scope)
+
+    def tables(self, library_type: LibraryType) -> tuple[LibraryTable, ...]:
+        """Every table in include order, each once: primaries, then nested files."""
+        found: list[LibraryTable] = []
+
+        def visit(table: LibraryTable, active: frozenset[Path]) -> None:
+            key = table.path.resolve()
+            if key in active:
+                return
+            if table not in found:
+                found.append(table)
+            for entry in table.entries:
+                if entry.entry_type == "Table":
+                    nested = self._nested(table, entry.uri)
+                    if nested is not None:
+                        visit(nested, active | {key})
+
+        for scope in self._scopes(library_type):
+            visit(self._primary[(library_type, scope)], frozenset())
+        return tuple(found)
+
+    def leaves(self, library_type: LibraryType) -> list[LibraryEntry]:
+        """Leaf libraries after nested expansion, global then project.
+
+        A completed include does not suppress a later one; only the active
+        include branch stops a cycle.
+        """
+        entries: list[LibraryEntry] = []
+
+        def expand(table: LibraryTable, active: frozenset[Path]) -> None:
+            key = table.path.resolve()
+            if key in active:
+                return
+            for row in table.entries:
+                nickname = row.nickname.strip()
+                if not nickname or not row.uri:
+                    continue
+                if row.entry_type == "Table":
+                    nested = self._nested(table, row.uri)
+                    if nested is not None:
+                        expand(nested, active | {key})
+                    continue
+                assert table.scope is not None
+                entries.append(
+                    LibraryEntry(
+                        library_type=library_type,
+                        scope=table.scope,
+                        nickname=nickname,
+                        uri=row.uri,
+                        entry_type=row.entry_type or "KiCad",
+                        options=row.options,
+                        descr=row.descr,
+                        resolved_path=uri_to_path(
+                            row.uri,
+                            self._path_variables,
+                            base_directory=self._base_directory,
+                        ),
+                        table_path=key,
+                    )
+                )
+
+        for scope in self._scopes(library_type):
+            expand(self._primary[(library_type, scope)], frozenset())
+        return entries
+
+    def resolve(self, nickname: str, library_type: LibraryType) -> LibraryEntry:
+        """One leaf by nickname: project over global; the last leaf wins in a scope."""
+        if not isinstance(nickname, str):
+            raise TypeError("Nickname must be a string")
+        key = nickname.strip()
+        if not key:
+            raise ValueError("Nickname cannot be empty")
+        matches = [e for e in self.leaves(library_type) if e.nickname == key]
+        winners = [e for e in matches if e.scope == "project"] or matches
+        if not winners:
+            raise MissingLibraryError(key)
+        return winners[-1]
+
+    def _check_rebind(self, table: LibraryTable, destination: Path) -> None:
+        other = self._physical.get((destination.resolve(), table.library_type))
+        if other is not None and other is not table:
+            raise ValueError("Destination already belongs to another joined table")
+
+    def _rebind(self, table: LibraryTable, destination: Path) -> None:
+        for key, opened in tuple(self._physical.items()):
+            if opened is table:
+                del self._physical[key]
+        table._path = destination
+        self._physical[(destination.resolve(), table.library_type)] = table
+
+
+def _merge_path_variables(
+    *,
+    settings_variables: Mapping[str, str],
+    config_home: Path,
+    environment: Mapping[str, str],
+    project_variables: Mapping[str, str] | None = None,
+    project_directory: Path | None = None,
+) -> dict[str, str]:
+    """Merge KiCad path variables from given values, in a documented order.
+
+    Order (later wins on the same key):
+    1. ``kicad_common.json`` ``environment.vars``
+    2. project ``text_variables``
+    3. synthetic ``KIPRJMOD`` / ``KICAD_CONFIG_HOME``
+    4. versioned directory aliases derived from model-dir roots
+    5. *environment* keys starting with ``KICAD`` plus ``KIPRJMOD``
+    6. aliases again so environment roots still fill companion dirs
+    """
+    variables: dict[str, str] = dict(settings_variables)
+    variables.update(project_variables or {})
+    if project_directory is not None:
+        variables["KIPRJMOD"] = str(project_directory)
+    else:
+        variables.setdefault("KIPRJMOD", "")
+    variables.setdefault("KICAD_CONFIG_HOME", str(config_home))
+    major_version = _config_major_version(config_home)
+    _apply_kicad_directory_aliases(variables, major_version=major_version)
+    for key, value in environment.items():
+        if key.startswith("KICAD") or key == "KIPRJMOD":
+            variables[key] = value
+    _apply_kicad_directory_aliases(variables, major_version=major_version)
+    return variables
+
+
+def _config_major_version(config_home: Path) -> str:
+    match = re.search(r"(\d+)(?:\.\d+)?$", config_home.name)
+    if match is None:
+        return ""
+    return match.group(1)
+
+
+def _apply_kicad_directory_aliases(
+    variables: dict[str, str],
+    *,
+    major_version: str,
+) -> None:
+    model_roots = _kicad_share_roots_from_model_vars(variables)
+    current_root = model_roots.get(major_version, "")
+    if not current_root and model_roots:
+        current_root = model_roots[max(model_roots)]
+
+    if major_version and current_root:
+        variables.setdefault(
+            f"KICAD{major_version}_SYMBOL_DIR",
+            str(Path(current_root) / "symbols"),
+        )
+        variables.setdefault(
+            f"KICAD{major_version}_FOOTPRINT_DIR",
+            str(Path(current_root) / "footprints"),
+        )
+
+    if major_version:
+        versioned_symbol_key = f"KICAD{major_version}_SYMBOL_DIR"
+        versioned_footprint_key = f"KICAD{major_version}_FOOTPRINT_DIR"
+        if versioned_symbol_key in variables:
+            variables.setdefault("KICAD_SYMBOL_DIR", variables[versioned_symbol_key])
+        if versioned_footprint_key in variables:
+            variables.setdefault(
+                "KICAD_FOOTPRINT_DIR", variables[versioned_footprint_key]
+            )
+        if "KICAD_SYMBOL_DIR" in variables:
+            variables.setdefault(versioned_symbol_key, variables["KICAD_SYMBOL_DIR"])
+        if "KICAD_FOOTPRINT_DIR" in variables:
+            variables.setdefault(
+                versioned_footprint_key, variables["KICAD_FOOTPRINT_DIR"]
+            )
+
+
+def _kicad_share_roots_from_model_vars(variables: Mapping[str, str]) -> dict[str, str]:
+    roots: dict[str, str] = {}
+    for key, raw_value in variables.items():
+        match = re.fullmatch(r"KICAD(\d+)_MODEL_DIR", key)
+        if match is None:
+            continue
+        model_dir = Path(raw_value).expanduser()
+        folder_name = model_dir.name.casefold().rstrip("/")
+        if folder_name != "3dmodels":
+            continue
+        roots[match.group(1)] = str(model_dir.parent)
+    return roots
 
 
 L = TypeVar("L", SymbolLibrary, "LoadedFootprintLibrary")
@@ -244,7 +511,7 @@ class FootprintLibraries(_Libraries["LoadedFootprintLibrary"]):
     _library_type: LibraryType = "footprint"
 
     def _load_model(self, path: Path) -> LoadedFootprintLibrary:
-        return LoadedFootprintLibrary(FootprintLibrary.load(path))
+        return LoadedFootprintLibrary.load(path)
 
     @property
     def is_modified(self) -> bool:
@@ -253,20 +520,31 @@ class FootprintLibraries(_Libraries["LoadedFootprintLibrary"]):
 
 
 class LoadedFootprintLibrary:
-    """A ``.pretty`` library inside the model: contents plus live footprints.
+    """A ``.pretty`` library as a level-1 model: contents plus live footprints.
 
     Level 1 (ADR 0010 D4). :attr:`contents` is the level-0
-    :class:`~kicad_primitives.footprints.FootprintLibrary` (summaries,
-    failures, refresh). :meth:`footprint` keeps one live
-    :class:`~kicad_primitives.footprints.Footprint` per file, and
-    :meth:`rename` and :meth:`delete` update the live footprints. Create and
-    copy are level-0 sequences (``docs/footprint-libraries.md``). Reach one
-    through :class:`FootprintLibraries`.
+    :class:`~kicad_primitives.footprints.FootprintLibrary`. :meth:`footprint`
+    keeps one live :class:`~kicad_primitives.footprints.Footprint` per file
+    while a client works. :meth:`rename` of a live footprint is a pending
+    edit, as in KiCad's footprint editor; :meth:`save` writes it. Make one
+    with :meth:`load`, or reach it through :class:`FootprintLibraries`.
     """
 
     def __init__(self, contents: FootprintLibrary) -> None:
+        if not isinstance(contents, FootprintLibrary):
+            raise TypeError("contents must be a FootprintLibrary")
         self._contents = contents
         self._live: dict[str, Footprint] = {}
+        self._renamed: dict[str, Path] = {}  # new name -> old file on disk
+
+    @classmethod
+    def load(cls, path: str | PathLike[str]) -> LoadedFootprintLibrary:
+        """Load one ``.pretty`` directory as a level-1 library; no root needed.
+
+        Raises:
+            NotADirectoryError: *path* is not an existing directory.
+        """
+        return cls(FootprintLibrary.load(path))
 
     @property
     def contents(self) -> FootprintLibrary:
@@ -284,28 +562,39 @@ class LoadedFootprintLibrary:
         return self._contents.name
 
     def _file(self, name: str) -> Path:
-        return self.path / f"{_require_name(name)}.kicad_mod"
+        if not isinstance(name, str) or not name or name != name.strip():
+            raise ValueError(f"Invalid footprint name: {name!r}")
+        if any(ch in name for ch in "/\\:\x00") or name in (".", ".."):
+            raise ValueError(f"Invalid footprint name: {name!r}")
+        return self.path / f"{name}.kicad_mod"
 
     def _current(self, name: str) -> Footprint | None:
         live = self._live.get(name)
         if live is not None and live.path != self._file(name):
             del self._live[name]  # saved as another file: it left this library
+            self._renamed.pop(name, None)
             return None
         return live
+
+    def _pending_old_names(self) -> set[str]:
+        return {old.stem for old in self._renamed.values()}
 
     def footprint(self, name: str) -> Footprint:
         """The live footprint *name*: read on first use, the same object after.
 
-        A footprint that a client saves as another file leaves the live set;
-        the next call reads this library's file again.
+        A footprint that a client saves as another file leaves the live set.
+        The old name of a pending rename is not available until the save.
 
         Raises:
-            KeyError: no ``<name>.kicad_mod`` in the directory.
+            KeyError: no ``<name>.kicad_mod``, or *name* is the old name of a
+                pending rename.
             ValueError: *name* is not a valid footprint name.
         """
         live = self._current(name)
         if live is not None:
             return live
+        if name in self._pending_old_names():
+            raise KeyError(f"{name} (renamed; save the footprint first)")
         try:
             footprint = Footprint.load(self._file(name))
         except FileNotFoundError as exc:
@@ -324,61 +613,96 @@ class LoadedFootprintLibrary:
         """Whether any live footprint of this library has an edit mark."""
         return any(f.is_modified for f in self.footprints)
 
+    def rename(self, old_name: str, new_name: str) -> None:
+        """Rename a footprint as KiCad's footprint editor does.
+
+        A live footprint: a pending edit. The internal name and a Value
+        equal to *old_name* change in memory, the edit mark is set, and no
+        file changes until :meth:`save`. A footprint that is not live: the
+        level-0 :meth:`FootprintLibrary.rename` (delete, then write) now.
+
+        Raises:
+            KeyError: no footprint *old_name*.
+            FileExistsError: a different file or live footprint has *new_name*.
+        """
+        if old_name == new_name:
+            return
+        live = self._current(old_name)
+        if live is None:
+            if old_name in self._pending_old_names():
+                raise KeyError(f"{old_name} (renamed; save the footprint first)")
+            self._contents.rename(old_name, new_name)
+            return
+        destination = self._file(new_name)
+        old_file = self._renamed.get(old_name, live.path)
+        occupied = destination.exists() or destination.is_symlink()
+        case_only = (
+            destination.exists()
+            and old_file.exists()
+            and os.path.samefile(old_file, destination)
+        )
+        if new_name in self._live or (occupied and not case_only):
+            raise FileExistsError(f"Footprint already exists: {destination}")
+        live._apply_rename(destination, old_name, new_name)
+        self._renamed.pop(old_name, None)
+        del self._live[old_name]
+        self._live[new_name] = live
+        self._renamed[new_name] = old_file
+
+    def save(self, name: str) -> None:
+        """Save the live footprint *name*; finish a pending rename.
+
+        A plain footprint: its bare ``save()``. A pending rename, as KiCad
+        saves a renamed footprint: write the new file first, then delete the
+        old one. For a case-only rename on a case-insensitive file system,
+        where both names are one file, the old name is deleted first, then
+        the new file is written; the content stays in the live model.
+
+        Raises:
+            KeyError: *name* is not a live footprint.
+        """
+        live = self._current(name)
+        if live is None:
+            raise KeyError(name)
+        old_file = self._renamed.get(name)
+        same = (
+            old_file is not None
+            and old_file.exists()
+            and live.path.exists()
+            and os.path.samefile(old_file, live.path)
+        )
+        if old_file is not None and same:
+            old_file.unlink()
+        live.save()
+        if old_file is not None and not same and old_file.exists():
+            old_file.unlink()
+        self._renamed.pop(name, None)
+        self._contents.refresh()
+
     def delete(self, name: str) -> None:
         """Delete the file of *name* now and drop its live footprint, if any.
 
-        The dropped footprint stays a valid level-0 model; its ``save()``
-        would write the file again.
+        For a pending rename, the old file on disk is deleted. The dropped
+        footprint stays a valid level-0 model.
 
         Raises:
-            KeyError: no such file.
+            KeyError: no such footprint.
         """
+        old_file = self._renamed.pop(name, None)
+        if old_file is not None:
+            self._live.pop(name, None)
+            if old_file.exists():
+                old_file.unlink()
+            self._contents.refresh()
+            return
         self._contents.delete(name)
         self._live.pop(name, None)
-
-    def rename(self, old_name: str, new_name: str) -> None:
-        """Rename one footprint now, as KiCad does: write new, fix names, delete old.
-
-        The new file is the old file on disk, with *new_name* as its internal
-        name and as its Value when the Value equalled *old_name*. The old
-        file is deleted after the new one exists. A live footprint is rebound
-        to the new path with the same rewrite in its pending content; its
-        edit mark is unchanged. The rename does not compare the disk file
-        with the file the live footprint read: call
-        :meth:`Footprint.changed_on_disk` first when wanted.
-
-        Raises:
-            KeyError: no file for *old_name*.
-            FileExistsError: a file for *new_name* exists.
-        """
-        source = self._file(old_name)
-        destination = self._file(new_name)
-        if old_name == new_name:
-            return
-        if not source.is_file():
-            raise KeyError(old_name)
-        if destination.exists() or destination.is_symlink():
-            raise FileExistsError(f"Footprint already exists: {destination}")
-        parsed = _footprint_parse.read_source(source.read_bytes())
-        renamed = _footprint_parse.renamed_source(parsed, old_name, new_name).encode(
-            "utf-8"
-        )
-        _symbol_persist.save_new_source(
-            destination, renamed, mode=stat.S_IMODE(source.stat().st_mode)
-        )
-        source.unlink()
-        self._contents.refresh()
-        live = self._current(old_name)
-        if live is not None:
-            del self._live[old_name]
-            live._rebind_renamed(destination, old_name, new_name, renamed)
-            self._live[new_name] = live
 
 
 class KiCad:
     """The level-1 root model: settings, global tables, and library collections.
 
-    Make one with :meth:`begin` (joins loaded parts, reads nothing) or
+    Make one with :meth:`begin` (joins loaded parts, loads no files) or
     :meth:`load` (finds and loads the parts, then calls :meth:`begin`).
     Projects join the root in #93.
     """
@@ -401,16 +725,17 @@ class KiCad:
         environment: Mapping[str, str] | None = None,
         base_directory: str | PathLike[str] | None = None,
     ) -> KiCad:
-        """Join loaded parts into a root model; read nothing.
+        """Join loaded parts into a root model; load no files.
 
-        *settings* gives the path variables of ``kicad_common.json``; its
-        directory is the config directory (``KICAD_CONFIG_HOME`` and the
-        ``KICADn_*`` aliases). The two tables join as the global tables.
-        *environment* is a process-environment map (its ``KICAD*`` keys
-        override, as in KiCad); ``None`` means none. *base_directory* is the
-        base for relative URIs (KiCad uses the working directory); with
-        ``None`` a relative URI raises ``LibraryTablesError`` when it is
-        resolved. Nested table files load on first use, not here.
+        It loads no files. *settings* gives the path variables of
+        ``kicad_common.json``; its directory is the config directory
+        (``KICAD_CONFIG_HOME`` and the ``KICADn_*`` aliases). The two tables
+        join as the global tables. *environment* is an environment map whose
+        ``KICAD*`` keys override, as in KiCad; ``None`` reads the process
+        environment once, here, and keeps it; ``{}`` means no environment
+        variables (tests pass ``{}``). *base_directory* is the base for
+        relative URIs; ``None`` reads the process working directory once,
+        here, as KiCad uses it. Nested table files load on first use.
 
         Raises:
             TypeError: a part has the wrong type.
@@ -429,9 +754,9 @@ class KiCad:
         variables = _merge_path_variables(
             settings_variables=settings.path_variables,
             config_home=settings.path.parent,
-            environment=dict(environment or {}),
+            environment=dict(os.environ if environment is None else environment),
         )
-        base = None if base_directory is None else Path(base_directory).absolute()
+        base = Path.cwd() if base_directory is None else Path(base_directory).absolute()
         tables = _TableSet(path_variables=variables, base_directory=base)
         tables.join(symbol_table, "global")
         tables.join(footprint_table, "global")
@@ -452,8 +777,8 @@ class KiCad:
         Otherwise :func:`config_dir` chooses it with *version* and
         *kicad_cli*; that may run ``kicad-cli --version``. A missing
         ``kicad_common.json``, ``sym-lib-table``, or ``fp-lib-table`` gives an
-        empty model. The process environment and the working directory are
-        read here and passed to :meth:`begin`.
+        empty model. :meth:`begin` reads the process environment and the
+        working directory.
 
         Raises:
             InvalidSettingsError: ``kicad_common.json`` is not valid.
@@ -478,13 +803,7 @@ class KiCad:
             else:
                 table = LibraryTable.empty(path, kind)
             tables[kind] = table
-        return cls.begin(
-            settings,
-            tables["symbol"],
-            tables["footprint"],
-            environment=dict(os.environ),
-            base_directory=Path.cwd(),
-        )
+        return cls.begin(settings, tables["symbol"], tables["footprint"])
 
     @property
     def settings(self) -> Settings:
@@ -502,8 +821,8 @@ class KiCad:
         return self._tables.path_variables
 
     @property
-    def base_directory(self) -> Path | None:
-        """The base for relative URIs, or ``None``."""
+    def base_directory(self) -> Path:
+        """The base for relative URIs."""
         return self._tables.base_directory
 
     @property

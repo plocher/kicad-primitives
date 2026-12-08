@@ -59,7 +59,7 @@ ADR 0009's rule that a primitive runs KiCad only when that is its stated purpose
 A client at level 1 works in a model. If level-1 capabilities are insufficient or undesirable, it uses level-0 capabilities to access files.
 A model is a design boundary. It carries its own methods. Its surface separates public from private, and stable from experimental.
 Every KiCad file kind has a loader, or a placeholder that raises an explicit not-implemented error (table in ADR 0010 D3).
-Level 1: `KiCad.begin(...)` and `Project.begin(...)` join loaded parts and read nothing. `KiCad.load()` and `Project.load(ref)` are built on them. A model joins the root by an explicit add. The worked example in ADR 0010 D4 is the logical placeholder for the conveniences.
+Level 1: `KiCad.begin(...)` and `Project.begin(...)` join loaded parts and load no files. `KiCad.load()` and `Project.load(ref)` are built on them. A model joins the root by an explicit add. The worked example in ADR 0010 D4 is the logical placeholder for the conveniences.
 Libraries are reached through the model: by nickname on first use, or by path, marked as not in a table. `table.add(lib, nickname)` defaults the nickname to the file stem, like KiCad.
 Levels 0 and 1 have no read-only mode and no `on_close`. A dry run is a load, changes in memory, and no save.
 No level-2 function ships until one is needed. The ADR 0010 D5 items are thought anchors, not proposals.

@@ -10,8 +10,9 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from kicad_primitives.kicad import _merge_path_variables, _TableSet
 from kicad_primitives.symbols import SymbolLibrary
-from kicad_primitives.tables import LibraryTable, _merge_path_variables, _TableSet
+from kicad_primitives.tables import LibraryTable
 
 
 def _table(path: Path, rows: list[tuple[str, str]]) -> LibraryTable:
