@@ -1,9 +1,11 @@
-"""Discover, resolve, and edit KiCad symbol and footprint library tables.
+"""Load, edit, and resolve KiCad symbol and footprint library tables.
 
-Library definition content lives under symbols and footprint services. This
-module owns registrations only: global and project ``sym-lib-table`` /
-``fp-lib-table`` files, ``${VAR}`` expansion, nested ``Table`` entries, and
-localized add/remove/rename of leaf nicknames.
+Level 0 (ADR 0010 D3): :class:`LibraryTable` is one ``sym-lib-table`` or
+``fp-lib-table`` file with localized row edits; :func:`uri_to_path` and
+:func:`path_to_uri` are pure functions of the values given; and
+:func:`find_libraries` lists candidate libraries under explicit roots.
+The set of joined tables, with KiCad's include rule, is level 1: a table
+joins it through :meth:`kicad_primitives.kicad.KiCad.begin`.
 """
 
 from __future__ import annotations
@@ -16,14 +18,16 @@ from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from lossless_sexpr import ListNode, SourceSpan, TextEdit, apply_edits, parse, quote
 
 from . import _symbol_persist
-from .kicad import config_dir
-from .projects import InvalidProjectError, ProjectFile
-from .settings import InvalidSettingsError, Settings
+
+if TYPE_CHECKING:
+    from .footprints import FootprintLibrary
+    from .kicad import LoadedFootprintLibrary
+    from .symbols import SymbolLibrary
 
 __all__ = [
     "AmbiguousLibraryError",
@@ -32,11 +36,13 @@ __all__ = [
     "LibraryScope",
     "LibraryTable",
     "LibraryTableLifecycleError",
-    "LibraryTables",
     "LibraryTablesError",
     "LibraryType",
     "MissingLibraryError",
     "TableEntry",
+    "find_libraries",
+    "path_to_uri",
+    "uri_to_path",
 ]
 
 LibraryType = Literal["symbol", "footprint"]
@@ -107,14 +113,14 @@ def _require_table_text(label: str, value: str, *, allow_empty: bool = False) ->
 class LibraryTable:
     """One physical table file with buffered source and explicit persistence.
 
-    Load one file with :meth:`load`. A table reached through
-    :class:`LibraryTables` also knows its scope and the path variables that
-    resolve its URIs.
+    Load one file with :meth:`load`, or make one with :meth:`empty`. A table
+    that joins a root (:meth:`kicad_primitives.kicad.KiCad.begin`) also knows
+    its scope and the path variables that resolve its URIs.
     """
 
     def __init__(
         self,
-        context: LibraryTables | None,
+        context: _TableSet | None,
         path: Path,
         library_type: LibraryType,
         scope: LibraryScope | None,
@@ -153,10 +159,11 @@ class LibraryTable:
         *path* is a filesystem path. The library type comes from the file's
         root (``sym_lib_table`` or ``fp_lib_table``). Every call reads the
         file again and returns a new, independent object (ADR 0010). A loaded
-        table has no :attr:`scope` and no path variables, so
-        :attr:`TableEntry.resolved_path` and :attr:`TableEntry.included_table`
-        raise :class:`LibraryTablesError` on its entries; resolve through
-        :class:`LibraryTables` for now.
+        table has no :attr:`scope` and no path variables until it joins a
+        root, so :attr:`TableEntry.resolved_path`,
+        :attr:`TableEntry.included_table`, and :meth:`add` raise
+        :class:`LibraryTablesError` on it; :func:`uri_to_path` resolves a URI
+        from explicit values.
 
         Raises:
             FileNotFoundError: the file does not exist.
@@ -216,11 +223,11 @@ class LibraryTable:
         self._entries = tuple(handles)
         self._modified = True
 
-    def _require_context(self) -> LibraryTables:
+    def _require_context(self) -> _TableSet:
         if self._context is None:
             raise LibraryTablesError(
-                f"Table was loaded alone; resolve its URIs through LibraryTables: "
-                f"{self._path}"
+                "Table is not joined to a root; use uri_to_path() with explicit "
+                f"values, or join it with KiCad.begin(): {self._path}"
             )
         return self._context
 
@@ -231,7 +238,7 @@ class LibraryTable:
 
     @property
     def scope(self) -> LibraryScope | None:
-        """Scope through which this table entered its context; ``None`` when loaded alone."""
+        """``"global"`` or ``"project"`` once joined to a root; ``None`` alone."""
         return self._scope
 
     @property
@@ -315,6 +322,48 @@ class LibraryTable:
         )
         self._accept_source(source)
         return self._entries[-1]
+
+    def add(
+        self,
+        library: SymbolLibrary | FootprintLibrary | LoadedFootprintLibrary,
+        nickname: str | None = None,
+    ) -> TableEntry:
+        """Register *library* on this joined table, in memory (ADR 0010 D4).
+
+        *nickname* defaults to the library's name, as KiCad does: the file
+        stem of a ``.kicad_sym``, or the ``.pretty`` directory name without
+        its suffix. The URI takes the form that fits this table's scope
+        (:func:`path_to_uri`): ``${KIPRJMOD}/...`` for a library under the
+        project directory of a project table; else the longest matching
+        absolute path variable; else the absolute path. The table file does
+        not change until :meth:`save`.
+
+        Raises:
+            LibraryTablesError: the table is not joined to a root.
+            TypeError: *library* is not a library of this table's type.
+            ValueError: the nickname is empty or already in this table.
+        """
+        from .footprints import FootprintLibrary
+        from .kicad import LoadedFootprintLibrary
+        from .symbols import SymbolLibrary
+
+        context = self._require_context()
+        if self.library_type == "symbol":
+            if not isinstance(library, SymbolLibrary):
+                raise TypeError("A symbol table registers a SymbolLibrary")
+            location, default = library.path, library.path.stem
+        else:
+            if not isinstance(library, FootprintLibrary | LoadedFootprintLibrary):
+                raise TypeError("A footprint table registers a footprint library")
+            location, default = library.path, library.name
+        uri = path_to_uri(
+            location,
+            context.path_variables,
+            project_directory=(
+                context.project_directory if self.scope == "project" else None
+            ),
+        )
+        return self.add_entry(default if nickname is None else nickname, uri)
 
     def to_bytes(self) -> bytes:
         """Preview full pending source, including opaque metadata and row flags."""
@@ -418,26 +467,24 @@ class TableEntry:
 
     @property
     def resolved_path(self) -> Path:
-        """URI resolved from the owning context's captured common base.
+        """The URI resolved with the root's path variables and base directory.
 
         Raises:
-            LibraryTablesError: the table was loaded alone, with no
-                :class:`LibraryTables` context to supply path variables and
-                the base directory.
+            LibraryTablesError: the table is not joined to a root (use
+                :func:`uri_to_path` with explicit values), or the URI is
+                relative and the root has no base directory.
         """
         context = self._table._require_context()
-        return _resolve_entry_path(
-            uri=self.uri,
-            base_directory=context.base_directory,
-            path_variables=context.path_variables,
+        return uri_to_path(
+            self.uri, context.path_variables, base_directory=context.base_directory
         )
 
     @property
     def included_table(self) -> LibraryTable | None:
-        """Live physical nested table in this same context, or None for a leaf.
+        """The nested table model of a ``Table`` row in the same root, else ``None``.
 
         Raises:
-            LibraryTablesError: a ``Table`` row of a table loaded alone.
+            LibraryTablesError: a ``Table`` row of a table not joined to a root.
         """
         if self.entry_type != _NESTED_ENTRY_TYPE:
             return None
@@ -497,146 +544,66 @@ class TableEntry:
         self._table._accept_source(source, removed=self)
 
 
-class LibraryTables:
-    """Global and optional project library-table context for one config home."""
+class _TableSet:
+    """The level-1 set of joined tables, with KiCad's include rule (ADR 0010 D4).
+
+    Built from given values only. Primary tables join explicitly; a nested
+    ``Table`` row loads its file on first use. Project scope shadows global
+    scope, and the last expanded leaf of a nickname wins inside a scope.
+    """
 
     def __init__(
         self,
         *,
-        config_home: Path,
-        project_directory: Path | None,
         path_variables: Mapping[str, str],
-        base_directory: Path,
+        base_directory: Path | None,
+        project_directory: Path | None = None,
     ) -> None:
-        self._config_home = config_home
-        self._project_directory = project_directory
-        self._path_variables = path_variables
+        self._path_variables = dict(path_variables)
         self._base_directory = base_directory
+        self._project_directory = project_directory
         self._physical_tables: dict[tuple[Path, LibraryType], LibraryTable] = {}
         self._primary_tables: dict[tuple[LibraryType, LibraryScope], LibraryTable] = {}
 
-    @classmethod
-    def open(
-        cls,
-        *,
-        config_home: str | PathLike[str] | None = None,
-        project_directory: str | PathLike[str] | None = None,
-        base_directory: str | PathLike[str] | None = None,
-    ) -> LibraryTables:
-        """Open tables for an optional project against a KiCad config home.
-
-        *config_home* may be explicit. Otherwise
-        :func:`kicad_primitives.kicad.config_dir` chooses it with
-        ``ask_kicad=False``, so this call runs no ``kicad-cli``.
-
-        *project_directory* adds project-scope tables, ``KIPRJMOD``, and
-        ``.kicad_pro`` ``text_variables`` overrides. Library resolution works
-        without a project.
-
-        Relative include and leaf URIs use the project directory. Standalone
-        resolution uses *base_directory*, or captures process CWD at open.
-        The base is never the containing table's directory.
-        """
-        home = (
-            config_dir(ask_kicad=False)
-            if config_home is None
-            else Path(config_home).expanduser().resolve()
-        )
-        project = (
-            None
-            if project_directory is None
-            else Path(project_directory).expanduser().resolve()
-        )
-        if project is not None and not project.is_dir():
-            raise InvalidLibraryTableError(
-                f"Project directory does not exist: {project}"
-            )
-        variables = _build_path_variables(config_home=home, project_directory=project)
-        if project is not None and base_directory is not None:
-            raise ValueError("base_directory is only for standalone table resolution")
-        base = project or (
-            Path.cwd()
-            if base_directory is None
-            else Path(base_directory).expanduser().resolve()
-        )
-        if not base.is_dir():
-            raise InvalidLibraryTableError(f"Base directory does not exist: {base}")
-        return cls(
-            config_home=home,
-            project_directory=project,
-            path_variables=variables,
-            base_directory=base,
-        )
+    @property
+    def path_variables(self) -> Mapping[str, str]:
+        return MappingProxyType(self._path_variables)
 
     @property
-    def config_home(self) -> Path:
-        """Absolute KiCad configuration directory used for global tables."""
-        return self._config_home
+    def base_directory(self) -> Path | None:
+        return self._base_directory
 
     @property
     def project_directory(self) -> Path | None:
-        """Absolute project directory when opened with one, else ``None``."""
         return self._project_directory
 
-    @property
-    def path_variables(self) -> Mapping[str, str]:
-        """Read-only effective ``${VAR}`` map used for URI expansion."""
-        return MappingProxyType(dict(self._path_variables))
-
-    @property
-    def base_directory(self) -> Path:
-        """Captured base for relative include and leaf URIs in this context."""
-        return self._base_directory
-
-    def table_path(self, library_type: LibraryType, scope: LibraryScope) -> Path:
-        """Return the path of the primary table file for *scope* and *type*."""
-        _require_library_type(library_type)
+    def join(self, table: LibraryTable, scope: LibraryScope) -> None:
+        """Join *table* as the primary table of its type in *scope*."""
+        if not isinstance(table, LibraryTable):
+            raise TypeError("Expected a LibraryTable")
         _require_scope(scope)
-        return _table_path_for_scope(
-            library_type=library_type,
-            scope=scope,
-            project_directory=self._project_directory,
-            config_home=self._config_home,
+        if table._context is not None:
+            raise ValueError(f"Table is already joined to a root: {table.path}")
+        key = (table.library_type, scope)
+        if key in self._primary_tables:
+            raise ValueError(f"A {scope} {table.library_type} table is already joined")
+        table._context = self
+        table._scope = scope
+        self._physical_tables[(table.path.resolve(), table.library_type)] = table
+        self._primary_tables[key] = table
+
+    def primary(self, library_type: LibraryType, scope: LibraryScope) -> LibraryTable:
+        return self._primary_tables[(library_type, scope)]
+
+    def _scopes(self, library_type: LibraryType) -> tuple[LibraryScope, ...]:
+        return tuple(
+            scope
+            for scope in ("global", "project")
+            if (library_type, scope) in self._primary_tables
         )
 
-    def libraries(self, library_type: LibraryType) -> tuple[LibraryEntry, ...]:
-        """Leaf libraries after nested ``Table`` expansion, global then project.
-
-        Nested ``type \"Table\"`` rows are followed, not returned as leaves.
-        Duplicate nicknames may appear across scopes; use :meth:`resolve` for
-        KiCad-style project-over-global selection.
-        """
-        _require_library_type(library_type)
-        return tuple(self._collect_leaf_entries(library_type))
-
-    def resolve(self, nickname: str, *, library_type: LibraryType) -> LibraryEntry:
-        """Map a nickname to one leaf path using project-over-global precedence.
-
-        Within the winning scope, the last expanded leaf with that nickname
-        wins (nested tables and later rows can override earlier ones). Missing
-        nicknames raise :class:`MissingLibraryError`.
-        """
-        _require_library_type(library_type)
-        key = nickname.strip()
-        if not key:
-            raise ValueError("Nickname cannot be empty")
-        by_scope: dict[LibraryScope, list[LibraryEntry]] = {
-            "global": [],
-            "project": [],
-        }
-        for entry in self._collect_leaf_entries(library_type):
-            if entry.nickname == key:
-                by_scope[entry.scope].append(entry)
-        winners = by_scope["project"] or by_scope["global"]
-        if not winners:
-            raise MissingLibraryError(key)
-        return winners[-1]
-
     def _table_at(
-        self,
-        path: Path,
-        library_type: LibraryType,
-        scope: LibraryScope,
+        self, path: Path, library_type: LibraryType, scope: LibraryScope
     ) -> LibraryTable:
         for opened in self._physical_tables.values():
             if opened.path == path.absolute() and opened.library_type == library_type:
@@ -646,119 +613,46 @@ class LibraryTables:
             self._physical_tables[key] = LibraryTable(self, path, library_type, scope)
         return self._physical_tables[key]
 
-    def table(self, library_type: LibraryType, scope: LibraryScope) -> LibraryTable:
-        """Get the live physical primary table for this type and scope."""
-        _require_library_type(library_type)
-        _require_scope(scope)
-        key = (library_type, scope)
-        if key not in self._primary_tables:
-            self._primary_tables[key] = self._table_at(
-                self.table_path(library_type, scope), library_type, scope
-            )
-        return self._primary_tables[key]
+    def tables(self, library_type: LibraryType) -> tuple[LibraryTable, ...]:
+        """Every table in include order, each once: primaries, then nested files."""
+        found: list[LibraryTable] = []
 
-    @property
-    def is_modified(self) -> bool:
-        """Whether any opened physical table retains pending changes."""
-        return any(t.is_modified for t in self._physical_tables.values())
+        def visit(table: LibraryTable, active: frozenset[Path]) -> None:
+            key = table.path.resolve()
+            if key in active:
+                return
+            if table not in found:
+                found.append(table)
+            for entry in table.entries:
+                if entry.entry_type != _NESTED_ENTRY_TYPE:
+                    continue
+                nested = self._nested(entry, library_type)
+                if nested is not None:
+                    visit(nested, active | {key})
 
-    @staticmethod
-    def find_libraries(
-        library_type: LibraryType,
-        roots: Iterable[str | PathLike[str]],
-        pattern: str = "*",
-    ) -> tuple[Path, ...]:
-        """List candidate library locations under explicit roots; read nothing.
+        for scope in self._scopes(library_type):
+            visit(self._primary_tables[(library_type, scope)], frozenset())
+        return tuple(found)
 
-        Symbol candidates are ``*.kicad_sym`` files; footprint candidates are
-        ``*.pretty`` directories. The search descends every subdirectory of
-        each root except a ``.pretty`` directory itself. *pattern* is a
-        case-sensitive glob on the library name without its suffix. Results
-        are absolute, sorted, and may include libraries that are already
-        registered; the client compares them with :meth:`libraries`. A root
-        that is not an existing directory raises ``NotADirectoryError``.
-        """
-        _require_library_type(library_type)
-        if not isinstance(pattern, str) or not pattern:
-            raise ValueError("pattern must be a non-empty glob")
-        suffix = _LIBRARY_SUFFIXES[library_type]
-        bases = [Path(root).expanduser().absolute() for root in roots]
-        for base in bases:
-            if not base.is_dir():
-                raise NotADirectoryError(f"Discovery root is not a directory: {base}")
-        found: set[Path] = set()
-        for base in bases:
-            for current, directories, files in os.walk(base):
-                here = Path(current)
-                names = files if library_type == "symbol" else list(directories)
-                for name in names:
-                    candidate = here / name
-                    if candidate.suffix != suffix:
-                        continue
-                    if library_type == "symbol" and not candidate.is_file():
-                        continue
-                    if fnmatch.fnmatchcase(candidate.stem, pattern):
-                        found.add(candidate)
-                directories[:] = [d for d in directories if not d.endswith(".pretty")]
-        return tuple(sorted(found))
-
-    def portable_uri(self, path: str | PathLike[str]) -> str:
-        """Return *path* as a table URI, using a ``${VAR}`` prefix when one fits.
-
-        ``${KIPRJMOD}`` wins when the path is under the project directory.
-        Otherwise the longest matching absolute path variable from
-        :attr:`path_variables` is used; equal values prefer a versioned
-        ``KICADn_*`` name, then the alphabetically first name. A path under no
-        variable is returned absolute. URIs always use ``/`` separators. This
-        chooses a spelling, not a nickname; register it with
-        :meth:`LibraryTable.add_entry`.
-        """
-        location = Path(os.path.normpath(Path(path).expanduser().absolute()))
-        candidates: list[tuple[int, int, int, str]] = []
-        bases: dict[str, Path] = {}
-        for name, raw in self._path_variables.items():
-            if not raw:
-                continue
-            base = Path(raw).expanduser()
-            if not base.is_absolute():
-                continue
-            base = Path(os.path.normpath(base))
-            if location != base and base not in location.parents:
-                continue
-            priority = 0 if name == "KIPRJMOD" else 1
-            versioned = 0 if re.match(r"KICAD\d+_", name) else 1
-            candidates.append((priority, -len(base.parts), versioned, name))
-            bases[name] = base
-        if not candidates:
-            return location.as_posix()
-        name = min(candidates)[3]
-        relative = location.relative_to(bases[name]).as_posix()
-        return f"${{{name}}}" if relative == "." else f"${{{name}}}/{relative}"
-
-    def _check_rebind(self, table: LibraryTable, destination: Path) -> None:
-        other = self._physical_tables.get((destination.resolve(), table.library_type))
-        if other is not None and other is not table:
-            raise ValueError("Destination already belongs to another opened table")
-
-    def _rebind(self, table: LibraryTable, destination: Path) -> None:
-        for key, opened in tuple(self._physical_tables.items()):
-            if opened is table:
-                del self._physical_tables[key]
-        table._path = destination
-        self._physical_tables[(destination.resolve(), table.library_type)] = table
-
-    def _collect_leaf_entries(self, library_type: LibraryType) -> list[LibraryEntry]:
-        entries: list[LibraryEntry] = []
-        scopes: tuple[LibraryScope, ...] = (
-            ("global", "project")
-            if self._project_directory is not None
-            else ("global",)
+    def _nested(
+        self, entry: TableEntry, library_type: LibraryType
+    ) -> LibraryTable | None:
+        scope = entry._table.scope
+        assert scope is not None  # A joined table always has a scope.
+        path = uri_to_path(
+            entry.uri, self._path_variables, base_directory=self._base_directory
         )
-        for scope in scopes:
-            path = self.table(library_type, scope).path
+        if path.is_file() or (path.resolve(), library_type) in self._physical_tables:
+            return self._table_at(path, library_type, scope)
+        return None
+
+    def leaves(self, library_type: LibraryType) -> list[LibraryEntry]:
+        """Leaf libraries after nested ``Table`` expansion, global then project."""
+        entries: list[LibraryEntry] = []
+        for scope in self._scopes(library_type):
             entries.extend(
                 _expand_table_file(
-                    table_path=path,
+                    table_path=self._primary_tables[(library_type, scope)].path,
                     library_type=library_type,
                     scope=scope,
                     base_directory=self._base_directory,
@@ -768,6 +662,146 @@ class LibraryTables:
                 )
             )
         return entries
+
+    def resolve(self, nickname: str, library_type: LibraryType) -> LibraryEntry:
+        """One leaf by nickname: project over global; the last leaf wins in a scope."""
+        if not isinstance(nickname, str):
+            raise TypeError("Nickname must be a string")
+        key = nickname.strip()
+        if not key:
+            raise ValueError("Nickname cannot be empty")
+        by_scope: dict[LibraryScope, list[LibraryEntry]] = {
+            "global": [],
+            "project": [],
+        }
+        for entry in self.leaves(library_type):
+            if entry.nickname == key:
+                by_scope[entry.scope].append(entry)
+        winners = by_scope["project"] or by_scope["global"]
+        if not winners:
+            raise MissingLibraryError(key)
+        return winners[-1]
+
+    def _check_rebind(self, table: LibraryTable, destination: Path) -> None:
+        other = self._physical_tables.get((destination.resolve(), table.library_type))
+        if other is not None and other is not table:
+            raise ValueError("Destination already belongs to another joined table")
+
+    def _rebind(self, table: LibraryTable, destination: Path) -> None:
+        for key, opened in tuple(self._physical_tables.items()):
+            if opened is table:
+                del self._physical_tables[key]
+        table._path = destination
+        self._physical_tables[(destination.resolve(), table.library_type)] = table
+
+
+def uri_to_path(
+    uri: str,
+    path_variables: Mapping[str, str],
+    *,
+    base_directory: str | PathLike[str] | None = None,
+) -> Path:
+    """Resolve a table URI to an absolute path; a pure function of its arguments.
+
+    ``${NAME}`` is replaced from *path_variables*, up to 32 rounds; an unknown
+    name stays as written. A relative result is joined to *base_directory*
+    (KiCad uses the project directory, or the process working directory for
+    a standalone tool; never the table's own directory). The result is
+    resolved, and the path need not exist.
+
+    Raises:
+        LibraryTablesError: the result is relative and *base_directory* is
+            ``None``.
+    """
+    location = Path(_expand_library_uri(uri, path_variables)).expanduser()
+    if not location.is_absolute():
+        if base_directory is None:
+            raise LibraryTablesError(
+                f"Relative library URI needs a base directory: {uri!r}"
+            )
+        location = Path(base_directory).expanduser() / location
+    return location.resolve()
+
+
+def path_to_uri(
+    path: str | PathLike[str],
+    path_variables: Mapping[str, str],
+    *,
+    project_directory: str | PathLike[str] | None = None,
+) -> str:
+    """Spell *path* as a table URI; a pure function of its arguments.
+
+    ``${KIPRJMOD}`` wins when *project_directory* is given and the path is
+    under it; use that only for a project table. Otherwise the longest
+    matching absolute value in *path_variables* is used (a ``KIPRJMOD``
+    entry there is ignored); equal values prefer a versioned ``KICADn_*``
+    name, then the alphabetically first name. A path under no variable is
+    returned absolute. URIs always use ``/`` separators.
+    """
+    location = Path(os.path.normpath(Path(path).expanduser().absolute()))
+    variables = {k: v for k, v in path_variables.items() if k != "KIPRJMOD"}
+    if project_directory is not None:
+        variables["KIPRJMOD"] = str(Path(project_directory).expanduser().absolute())
+    candidates: list[tuple[int, int, int, str]] = []
+    bases: dict[str, Path] = {}
+    for name, raw in variables.items():
+        if not raw:
+            continue
+        base = Path(raw).expanduser()
+        if not base.is_absolute():
+            continue
+        base = Path(os.path.normpath(base))
+        if location != base and base not in location.parents:
+            continue
+        priority = 0 if name == "KIPRJMOD" else 1
+        versioned = 0 if re.match(r"KICAD\d+_", name) else 1
+        candidates.append((priority, -len(base.parts), versioned, name))
+        bases[name] = base
+    if not candidates:
+        return location.as_posix()
+    name = min(candidates)[3]
+    relative = location.relative_to(bases[name]).as_posix()
+    return f"${{{name}}}" if relative == "." else f"${{{name}}}/{relative}"
+
+
+def find_libraries(
+    library_type: LibraryType,
+    roots: Iterable[str | PathLike[str]],
+    pattern: str = "*",
+) -> tuple[Path, ...]:
+    """List candidate library locations under explicit roots; read no file.
+
+    Symbol candidates are ``*.kicad_sym`` files; footprint candidates are
+    ``*.pretty`` directories. The search descends every subdirectory of
+    each root except a ``.pretty`` directory itself. *pattern* is a
+    case-sensitive glob on the library name without its suffix. Results
+    are absolute, sorted, and may include libraries that are already
+    registered. A root that is not an existing directory raises
+    ``NotADirectoryError``.
+    """
+    _require_library_type(library_type)
+    if not isinstance(pattern, str) or not pattern:
+        raise ValueError("pattern must be a non-empty glob")
+    suffix = _LIBRARY_SUFFIXES[library_type]
+    bases = [Path(root).expanduser().absolute() for root in roots]
+    for base in bases:
+        if not base.is_dir():
+            raise NotADirectoryError(f"Discovery root is not a directory: {base}")
+    found: set[Path] = set()
+    for base in bases:
+        for current, directories, files in os.walk(base):
+            here = Path(current)
+            names = files if library_type == "symbol" else list(directories)
+            for name in names:
+                candidate = here / name
+                if candidate.suffix != suffix:
+                    continue
+                if library_type == "symbol" and not candidate.is_file():
+                    continue
+                if fnmatch.fnmatchcase(candidate.stem, pattern):
+                    found.add(candidate)
+            directories[:] = [d for d in directories if not d.endswith(".pretty")]
+    return tuple(sorted(found))
 
 
 def _library_type_of(source: str, table_path: Path) -> LibraryType:
@@ -795,39 +829,26 @@ def _require_scope(scope: LibraryScope) -> None:
         raise ValueError(f"Unsupported scope: {scope!r}")
 
 
-def _table_path_for_scope(
+def _merge_path_variables(
     *,
-    library_type: LibraryType,
-    scope: LibraryScope,
-    project_directory: Path | None,
+    settings_variables: Mapping[str, str],
     config_home: Path,
-) -> Path:
-    name = _TABLE_FILE_NAMES[library_type]
-    if scope == "global":
-        return (config_home / name).absolute()
-    if project_directory is None:
-        raise ValueError("Project directory is required for project-scope tables")
-    return (project_directory / name).absolute()
-
-
-def _build_path_variables(
-    *,
-    config_home: Path,
-    project_directory: Path | None,
+    environment: Mapping[str, str],
+    project_variables: Mapping[str, str] | None = None,
+    project_directory: Path | None = None,
 ) -> dict[str, str]:
-    """Merge KiCad path variables with documented override order.
+    """Merge KiCad path variables from given values, in a documented order.
 
     Order (later wins on the same key):
     1. ``kicad_common.json`` ``environment.vars``
     2. project ``text_variables``
     3. synthetic ``KIPRJMOD`` / ``KICAD_CONFIG_HOME``
     4. versioned directory aliases derived from model-dir roots
-    5. process environment keys starting with ``KICAD`` plus ``KIPRJMOD``
-    6. aliases again so env-provided roots still fill companion dirs
+    5. *environment* keys starting with ``KICAD`` plus ``KIPRJMOD``
+    6. aliases again so environment roots still fill companion dirs
     """
-    variables: dict[str, str] = {}
-    variables.update(_load_global_path_variables(config_home=config_home))
-    variables.update(_load_project_path_overrides(project_directory=project_directory))
+    variables: dict[str, str] = dict(settings_variables)
+    variables.update(project_variables or {})
     if project_directory is not None:
         variables["KIPRJMOD"] = str(project_directory)
     else:
@@ -835,45 +856,11 @@ def _build_path_variables(
     variables.setdefault("KICAD_CONFIG_HOME", str(config_home))
     major_version = _config_major_version(config_home)
     _apply_kicad_directory_aliases(variables, major_version=major_version)
-    for key, value in os.environ.items():
+    for key, value in environment.items():
         if key.startswith("KICAD") or key == "KIPRJMOD":
             variables[key] = value
     _apply_kicad_directory_aliases(variables, major_version=major_version)
     return variables
-
-
-def _load_global_path_variables(*, config_home: Path) -> dict[str, str]:
-    """Path variables of ``kicad_common.json``; a bad or missing file gives none."""
-    common_json_path = config_home / "kicad_common.json"
-    if not common_json_path.is_file():
-        return {}
-    try:
-        return dict(Settings.load(common_json_path).path_variables)
-    except (OSError, InvalidSettingsError):
-        return {}
-
-
-def _load_project_path_overrides(*, project_directory: Path | None) -> dict[str, str]:
-    """Project ``text_variables``; a bad or missing project file gives none."""
-    project_file_path = _project_file_path(project_directory)
-    if project_file_path is None:
-        return {}
-    try:
-        return dict(ProjectFile.load(project_file_path).text_variables)
-    except (OSError, InvalidProjectError):
-        return {}
-
-
-def _project_file_path(project_directory: Path | None) -> Path | None:
-    if project_directory is None:
-        return None
-    preferred = project_directory / f"{project_directory.name}.kicad_pro"
-    if preferred.is_file():
-        return preferred
-    candidates = sorted(project_directory.glob("*.kicad_pro"))
-    if len(candidates) == 1:
-        return candidates[0]
-    return None
 
 
 def _config_major_version(config_home: Path) -> str:
@@ -948,12 +935,9 @@ def _expand_library_uri(uri: str, path_variables: Mapping[str, str]) -> str:
 
 
 def _resolve_entry_path(
-    *, uri: str, base_directory: Path, path_variables: Mapping[str, str]
+    *, uri: str, base_directory: Path | None, path_variables: Mapping[str, str]
 ) -> Path:
-    location = Path(_expand_library_uri(uri, path_variables)).expanduser()
-    if not location.is_absolute():
-        location = base_directory / location
-    return location.resolve()
+    return uri_to_path(uri, path_variables, base_directory=base_directory)
 
 
 def _expand_table_file(
@@ -961,10 +945,10 @@ def _expand_table_file(
     table_path: Path,
     library_type: LibraryType,
     scope: LibraryScope,
-    base_directory: Path,
+    base_directory: Path | None,
     path_variables: Mapping[str, str],
     active: set[Path],
-    context: LibraryTables,
+    context: _TableSet,
 ) -> list[LibraryEntry]:
     resolved_table = table_path.resolve()
     if resolved_table in active:

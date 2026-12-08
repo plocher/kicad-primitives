@@ -1,12 +1,13 @@
-"""Library tables resolve/write gates from EagleLib2KiCad and nested-table demand.
+"""Library-table resolve/write gates through the level-1 KiCad root (#92).
 
 Donor anchors (behavior only):
 - EagleLib2KiCad/tests/unit/test_kicad_environment_service.py
 - kDoctor nested ``type \"Table\"`` expansion in symbol_lineage_service
 
 Package locks documented here:
-- Project text_variables override kicad_common vars; env KICAD* wins later.
-- Project-scope nicknames shadow global on resolve().
+- kicad_common vars resolve URIs; env KICAD* wins later.
+- Project-scope layering (shadowing, text_variables, KIPRJMOD) is proven in
+  tests/unit/test_table_set.py until root.add(project) lands (#93).
 - Nested Table URIs expand to leaf libraries; cycles stop.
 - Add/remove/rename mutate only the targeted direct rows (source-local).
 """
@@ -21,10 +22,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from kicad_primitives.tables import (
-    LibraryTables,
-    MissingLibraryError,
-)
+from kicad_primitives.kicad import KiCad
+from kicad_primitives.tables import MissingLibraryError
 
 
 class TablesCase(unittest.TestCase):
@@ -64,19 +63,6 @@ class TablesCase(unittest.TestCase):
         )
         return path
 
-    def write_project(
-        self, project_directory: Path, text_variables: dict[str, str]
-    ) -> Path:
-        path = project_directory / f"{project_directory.name}.kicad_pro"
-        path.write_text(
-            json.dumps(
-                {"meta": {"version": 1}, "text_variables": text_variables}, indent=2
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        return path
-
 
 class ResolveTests(TablesCase):
     def test_symbol_uri_resolves_using_kicad_common_variables(self) -> None:
@@ -94,40 +80,15 @@ class ResolveTests(TablesCase):
         )
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("KICAD9_SYMBOL_DIR", None)
-            tables = LibraryTables.open(config_home=config_home)
-        libs = tables.libraries("symbol")
+            tables = KiCad.load(config_home)
+        libs = tables.symbol_libraries.entries
         self.assertEqual(len(libs), 1)
         self.assertEqual(
             libs[0].resolved_path, Path("/opt/kicad/symbols/Device.kicad_sym")
         )
-        resolved = tables.resolve("Device", library_type="symbol")
+        resolved = tables.symbol_libraries.entry("Device")
         self.assertEqual(resolved.nickname, "Device")
         self.assertEqual(resolved.scope, "global")
-
-    def test_project_text_variables_override_global_variables(self) -> None:
-        config_home = self.root / "9.0"
-        project = self.root / "example-project"
-        config_home.mkdir()
-        project.mkdir()
-        self.write_table(
-            "example-project/sym-lib-table",
-            root_name="sym_lib_table",
-            rows=[
-                ("Custom", "KiCad", "${KICAD_USER_LIB}/symbols/Custom.kicad_sym"),
-            ],
-        )
-        self.write_kicad_common(config_home, {"KICAD_USER_LIB": "/global/libs"})
-        self.write_project(project, {"KICAD_USER_LIB": "/project/libs"})
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("KICAD_USER_LIB", None)
-            tables = LibraryTables.open(
-                config_home=config_home, project_directory=project
-            )
-        resolved = tables.resolve("Custom", library_type="symbol")
-        self.assertEqual(
-            resolved.resolved_path, Path("/project/libs/symbols/Custom.kicad_sym")
-        )
-        self.assertEqual(resolved.scope, "project")
 
     def test_versioned_footprint_dir_derived_from_model_dir(self) -> None:
         config_home = self.root / "9.0"
@@ -142,33 +103,9 @@ class ResolveTests(TablesCase):
         )
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("KICAD9_FOOTPRINT_DIR", None)
-            tables = LibraryTables.open(config_home=config_home)
-        resolved = tables.resolve("BuiltInFootprints", library_type="footprint")
+            tables = KiCad.load(config_home)
+        resolved = tables.footprint_libraries.entry("BuiltInFootprints")
         self.assertEqual(resolved.resolved_path, Path("/opt/kicad/share/footprints"))
-
-    def test_project_nickname_shadows_global(self) -> None:
-        config_home = self.root / "10.0"
-        project = self.root / "board"
-        config_home.mkdir()
-        project.mkdir()
-        self.write_table(
-            "10.0/sym-lib-table",
-            root_name="sym_lib_table",
-            rows=[("Shared", "KiCad", "/global/Shared.kicad_sym")],
-            indent="\t",
-        )
-        self.write_table(
-            "board/sym-lib-table",
-            root_name="sym_lib_table",
-            rows=[("Shared", "KiCad", "/project/Shared.kicad_sym")],
-            indent="\t",
-        )
-        tables = LibraryTables.open(config_home=config_home, project_directory=project)
-        resolved = tables.resolve("Shared", library_type="symbol")
-        self.assertEqual(resolved.resolved_path, Path("/project/Shared.kicad_sym"))
-        self.assertEqual(resolved.scope, "project")
-        nicknames = [entry.nickname for entry in tables.libraries("symbol")]
-        self.assertEqual(nicknames.count("Shared"), 2)
 
     def test_nested_table_expands_leaf_libraries(self) -> None:
         config_home = self.root / "10.0"
@@ -193,8 +130,8 @@ class ResolveTests(TablesCase):
             ],
             indent="\t",
         )
-        tables = LibraryTables.open(config_home=config_home)
-        nicknames = {entry.nickname: entry for entry in tables.libraries("symbol")}
+        tables = KiCad.load(config_home)
+        nicknames = {entry.nickname: entry for entry in tables.symbol_libraries.entries}
         self.assertIn("Top", nicknames)
         self.assertIn("NestedLib", nicknames)
         self.assertIn("AbsNested", nicknames)
@@ -228,8 +165,8 @@ class ResolveTests(TablesCase):
             root_name="sym_lib_table",
             rows=[("Root", "Table", str(a))],
         )
-        tables = LibraryTables.open(config_home=config_home)
-        nicknames = [entry.nickname for entry in tables.libraries("symbol")]
+        tables = KiCad.load(config_home)
+        nicknames = [entry.nickname for entry in tables.symbol_libraries.entries]
         self.assertEqual(nicknames, ["Leaf"])
 
     def test_repeated_dag_replays_leaves_after_intervening_shadow(self) -> None:
@@ -248,9 +185,9 @@ class ResolveTests(TablesCase):
                 ("Again", "Table", str(nested)),
             ],
         )
-        tables = LibraryTables.open(config_home=config_home)
+        tables = KiCad.load(config_home)
         self.assertEqual(
-            [entry.resolved_path for entry in tables.libraries("symbol")],
+            [entry.resolved_path for entry in tables.symbol_libraries.entries],
             [
                 Path("/winner.kicad_sym"),
                 Path("/missing.kicad_sym"),
@@ -258,7 +195,7 @@ class ResolveTests(TablesCase):
             ],
         )
         self.assertEqual(
-            tables.resolve("Shared", library_type="symbol").resolved_path,
+            tables.symbol_libraries.entry("Shared").resolved_path,
             Path("/winner.kicad_sym"),
         )
 
@@ -286,17 +223,14 @@ class ResolveTests(TablesCase):
         )
         source = {path: path.read_bytes() for path in (first, second)}
         with chdir(project):
-            captured = LibraryTables.open(config_home=config_home)
-        explicit = LibraryTables.open(config_home=config_home, base_directory=project)
-        owned = LibraryTables.open(config_home=config_home, project_directory=project)
-        for tables in (captured, explicit, owned):
-            with self.subTest(tables=tables):
-                self.assertEqual(tables.base_directory, project.resolve())
-                self.assertEqual(
-                    tables.resolve("Leaf", library_type="symbol").resolved_path,
-                    (project / "local.kicad_sym").resolve(),
-                )
-                self.assertEqual(len(tables.libraries("symbol")), 1)
+            root = KiCad.load(config_home)
+        # The base was captured at load: a later chdir changes nothing.
+        self.assertEqual(root.base_directory, project.resolve())
+        self.assertEqual(
+            root.symbol_libraries.entry("Leaf").resolved_path,
+            (project / "local.kicad_sym").resolve(),
+        )
+        self.assertEqual(len(root.symbol_libraries.entries), 1)
         self.assertEqual({p: p.read_bytes() for p in source}, source)
 
     def test_cycle_cut_does_not_suppress_a_later_completed_branch(self) -> None:
@@ -318,9 +252,9 @@ class ResolveTests(TablesCase):
             root_name="sym_lib_table",
             rows=[("First", "Table", str(a)), ("Again", "Table", str(b))],
         )
-        tables = LibraryTables.open(config_home=config_home)
+        tables = KiCad.load(config_home)
         self.assertEqual(
-            [e.nickname for e in tables.libraries("symbol")], ["Leaf", "Leaf"]
+            [e.nickname for e in tables.symbol_libraries.entries], ["Leaf", "Leaf"]
         )
 
     def test_missing_winning_path_is_not_replaced_by_an_existing_loser(self) -> None:
@@ -333,9 +267,9 @@ class ResolveTests(TablesCase):
                 ("Shared", "KiCad", "/genuinely-missing.kicad_sym"),
             ],
         )
-        tables = LibraryTables.open(config_home=self.root / "10.0")
+        tables = KiCad.load(self.root / "10.0")
         self.assertEqual(
-            tables.resolve("Shared", library_type="symbol").resolved_path,
+            tables.symbol_libraries.entry("Shared").resolved_path,
             Path("/genuinely-missing.kicad_sym"),
         )
 
@@ -347,28 +281,10 @@ class ResolveTests(TablesCase):
             root_name="sym_lib_table",
             rows=[("Only", "KiCad", "/only.kicad_sym")],
         )
-        tables = LibraryTables.open(config_home=config_home)
+        tables = KiCad.load(config_home)
         with self.assertRaises(MissingLibraryError):
-            tables.resolve("Missing", library_type="symbol")
+            tables.symbol_libraries.entry("Missing")
 
-    def test_kiprjmod_expands_for_project_relative_uri(self) -> None:
-        config_home = self.root / "10.0"
-        project = self.root / "proj"
-        config_home.mkdir()
-        project.mkdir()
-        self.write_table(
-            "proj/sym-lib-table",
-            root_name="sym_lib_table",
-            rows=[("Local", "KiCad", "${KIPRJMOD}/libs/Local.kicad_sym")],
-        )
-        tables = LibraryTables.open(config_home=config_home, project_directory=project)
-        resolved = tables.resolve("Local", library_type="symbol")
-        self.assertEqual(
-            resolved.resolved_path, (project / "libs" / "Local.kicad_sym").resolve()
-        )
-
-
-class MutationTests(TablesCase):
     def test_add_remove_rename_preserve_untouched_rows(self) -> None:
         config_home = self.root / "10.0"
         config_home.mkdir()
@@ -386,8 +302,8 @@ class MutationTests(TablesCase):
         baseline = table_path.read_text(encoding="utf-8")
         self.assertIn('(name "Keep")', baseline)
 
-        tables = LibraryTables.open(config_home=config_home)
-        table = tables.table("symbol", "global")
+        tables = KiCad.load(config_home)
+        table = tables.symbol_table
         table.add_entry("New", "/new/New.kicad_sym", descr="fresh")
         self.assertTrue(table.is_modified)
         self.assertEqual(table_path.read_text(encoding="utf-8"), baseline)
@@ -420,14 +336,14 @@ class MutationTests(TablesCase):
         self.assertIn('(name "Keep")', after_remove)
         self.assertIn('(name "Renamed")', after_remove)
 
-        resolved = tables.resolve("Renamed", library_type="symbol")
+        resolved = tables.symbol_libraries.entry("Renamed")
         self.assertEqual(resolved.resolved_path, Path("/old/Old.kicad_sym"))
 
     def test_add_creates_missing_global_table(self) -> None:
         config_home = self.root / "empty-home"
         config_home.mkdir()
-        tables = LibraryTables.open(config_home=config_home)
-        table = tables.table("footprint", "global")
+        tables = KiCad.load(config_home)
+        table = tables.footprint_table
         table.add_entry("Mods", "${KIPRJMOD}/Mods.pretty")
         self.assertFalse(table.path.exists())
         table.save()
@@ -445,9 +361,9 @@ class MutationTests(TablesCase):
             rows=[("A", "KiCad", "/a.kicad_sym")],
         )
         baseline = table_path.read_bytes()
-        tables = LibraryTables.open(config_home=config_home)
+        tables = KiCad.load(config_home)
         with self.assertRaises(ValueError):
-            tables.table("symbol", "global").add_entry("A", "/other.kicad_sym")
+            tables.symbol_table.add_entry("A", "/other.kicad_sym")
         self.assertEqual(table_path.read_bytes(), baseline)
 
 

@@ -31,6 +31,7 @@ pages. Do not leave public behavior only in chatty module comments.
   - `docs/footprint-libraries.md` — `kicad_primitives.footprints`
   - `docs/tables.md` — `kicad_primitives.tables`
   - `docs/settings.md` — `kicad_primitives.settings`
+  - `docs/kicad.md` — `kicad_primitives.kicad` (the level-1 root and library collections)
   - `docs/netlist.md` — Connectivity: `Project.netlist()` and `kicad_primitives.netlist` exchange
 - New areas get `docs/<area>.md` (or a clear section on an existing page if the
   surface is a thin extension of that area).

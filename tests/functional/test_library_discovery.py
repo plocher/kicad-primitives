@@ -11,7 +11,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from kicad_primitives.tables import LibraryTables
+from kicad_primitives.footprints import FootprintLibrary
+from kicad_primitives.kicad import KiCad
+from kicad_primitives.tables import (
+    LibraryTable,
+    LibraryTablesError,
+    find_libraries,
+    path_to_uri,
+    uri_to_path,
+)
 
 
 class FindLibrariesTests(unittest.TestCase):
@@ -31,7 +39,7 @@ class FindLibrariesTests(unittest.TestCase):
         (self.root / "b" / "readme.txt").write_text("")
 
     def test_footprint_candidates_are_pretty_directories_not_descended(self) -> None:
-        found = LibraryTables.find_libraries("footprint", [self.root])
+        found = find_libraries("footprint", [self.root])
         self.assertEqual(
             found,
             (
@@ -41,7 +49,7 @@ class FindLibrariesTests(unittest.TestCase):
         )
 
     def test_symbol_candidates_are_files_under_all_roots_deduplicated(self) -> None:
-        found = LibraryTables.find_libraries(
+        found = find_libraries(
             "symbol", [self.root / "b", str(self.root / "b" / "deep"), self.root / "b"]
         )
         self.assertEqual(
@@ -54,24 +62,24 @@ class FindLibrariesTests(unittest.TestCase):
 
     def test_pattern_filters_on_stem(self) -> None:
         self.assertEqual(
-            LibraryTables.find_libraries("symbol", [self.root], "G*"),
+            find_libraries("symbol", [self.root], "G*"),
             (self.root / "b" / "Gamma.kicad_sym",),
         )
-        self.assertEqual(LibraryTables.find_libraries("symbol", [self.root], "g*"), ())
+        self.assertEqual(find_libraries("symbol", [self.root], "g*"), ())
 
     def test_bad_inputs_fail_before_walking(self) -> None:
         with self.assertRaises(NotADirectoryError):
-            LibraryTables.find_libraries("symbol", [self.root / "missing"])
+            find_libraries("symbol", [self.root / "missing"])
         with self.assertRaises(NotADirectoryError):
-            LibraryTables.find_libraries("symbol", [self.root / "b" / "readme.txt"])
+            find_libraries("symbol", [self.root / "b" / "readme.txt"])
         with self.assertRaises(ValueError):
-            LibraryTables.find_libraries("schematic", [self.root])  # type: ignore[arg-type]
+            find_libraries("schematic", [self.root])  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
-            LibraryTables.find_libraries("symbol", [self.root], "")
-        self.assertEqual(LibraryTables.find_libraries("symbol", []), ())
+            find_libraries("symbol", [self.root], "")
+        self.assertEqual(find_libraries("symbol", []), ())
 
 
-class PortableUriTests(unittest.TestCase):
+class PathToUriTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -101,56 +109,91 @@ class PortableUriTests(unittest.TestCase):
             for key in list(os.environ):
                 if key.startswith("KICAD") or key == "KIPRJMOD":
                     del os.environ[key]
-            self.tables = LibraryTables.open(
-                config_home=self.config_home, project_directory=self.project
-            )
-            self.standalone = LibraryTables.open(config_home=self.config_home)
+            self.root_model = KiCad.load(self.config_home)
+        self.variables = dict(self.root_model.path_variables)
+
+    def project_uri(self, path: object) -> str:
+        return path_to_uri(path, self.variables, project_directory=self.project)  # type: ignore[arg-type]
+
+    def global_uri(self, path: object) -> str:
+        return path_to_uri(path, self.variables)  # type: ignore[arg-type]
 
     def test_project_paths_use_kiprjmod(self) -> None:
         self.assertEqual(
-            self.tables.portable_uri(self.project / "libs" / "Local.pretty"),
+            self.project_uri(self.project / "libs" / "Local.pretty"),
             "${KIPRJMOD}/libs/Local.pretty",
         )
-        self.assertEqual(self.tables.portable_uri(self.project), "${KIPRJMOD}")
+        self.assertEqual(self.project_uri(self.project), "${KIPRJMOD}")
         self.assertEqual(
-            self.tables.portable_uri(str(self.project / "Local.kicad_sym")),
+            self.project_uri(str(self.project / "Local.kicad_sym")),
             "${KIPRJMOD}/Local.kicad_sym",
         )
 
     def test_share_paths_prefer_the_versioned_alias(self) -> None:
         self.assertEqual(
-            self.tables.portable_uri(self.share / "footprints" / "Resistor_SMD.pretty"),
+            self.project_uri(self.share / "footprints" / "Resistor_SMD.pretty"),
             "${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty",
         )
         self.assertEqual(
-            self.standalone.portable_uri(self.share / "symbols" / "Device.kicad_sym"),
+            self.global_uri(self.share / "symbols" / "Device.kicad_sym"),
             "${KICAD10_SYMBOL_DIR}/Device.kicad_sym",
         )
         self.assertEqual(
-            self.standalone.portable_uri(self.root / "user" / "X.pretty"),
+            self.global_uri(self.root / "user" / "X.pretty"),
             "${KICAD_USER_LIB}/X.pretty",
         )
 
     def test_unmatched_and_relative_paths_become_absolute(self) -> None:
         elsewhere = self.root / "elsewhere" / "Lib.pretty"
-        self.assertEqual(self.tables.portable_uri(elsewhere), elsewhere.as_posix())
+        self.assertEqual(self.project_uri(elsewhere), elsewhere.as_posix())
         self.assertEqual(
-            self.standalone.portable_uri(self.project / "Local.pretty"),
+            self.global_uri(self.project / "Local.pretty"),
             (self.project / "Local.pretty").as_posix(),
         )
         self.assertEqual(
-            self.tables.portable_uri(self.project / ".." / "board" / "L.pretty"),
+            self.project_uri(self.project / ".." / "board" / "L.pretty"),
             "${KIPRJMOD}/L.pretty",
         )
 
-    def test_registration_stays_a_client_choice(self) -> None:
+    def test_lone_table_registration_with_the_pure_functions(self) -> None:
         library = self.project / "Local.pretty"
         library.mkdir()
-        table = self.tables.table("footprint", "project")
-        entry = table.add_entry("Local", self.tables.portable_uri(library))
+        table = LibraryTable.empty(self.project / "fp-lib-table", "footprint")
+        entry = table.add_entry("Local", self.project_uri(library))
         self.assertEqual(entry.uri, "${KIPRJMOD}/Local.pretty")
-        self.assertEqual(entry.resolved_path, library)
+        variables = dict(self.variables, KIPRJMOD=str(self.project))
+        self.assertEqual(uri_to_path(entry.uri, variables), library)
+        with self.assertRaises(LibraryTablesError):
+            _ = entry.resolved_path  # a lone table has no root values
+        with self.assertRaises(LibraryTablesError):
+            table.add(FootprintLibrary.load(library))
+        with self.assertRaises(LibraryTablesError):
+            uri_to_path("relative.pretty", variables)
+        self.assertEqual(
+            uri_to_path("relative.pretty", variables, base_directory=self.project),
+            self.project / "relative.pretty",
+        )
         self.assertFalse(table.path.exists())
+
+    def test_global_table_add_defaults_the_nickname_and_uses_a_variable(self) -> None:
+        library_path = self.share / "footprints" / "Resistor_SMD.pretty"
+        library_path.mkdir()
+        footprints = self.root_model.footprint_libraries
+        library = footprints.load(library_path)
+        self.assertIsNone(footprints.nickname_of(library))
+        entry = self.root_model.footprint_table.add(library)
+        self.assertEqual(
+            (entry.nickname, entry.uri),
+            ("Resistor_SMD", "${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty"),
+        )
+        self.assertEqual(entry.resolved_path, library_path)
+        self.assertEqual(footprints.nickname_of(library), "Resistor_SMD")
+        self.assertIs(footprints["Resistor_SMD"], library)
+        self.assertFalse(self.root_model.footprint_table.path.exists())
+        with self.assertRaises(TypeError):
+            self.root_model.symbol_table.add(library)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            self.root_model.footprint_table.add(library)  # duplicate nickname
 
 
 if __name__ == "__main__":

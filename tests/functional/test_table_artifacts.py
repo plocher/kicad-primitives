@@ -3,11 +3,12 @@
 import os
 import stat
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from kicad_primitives.tables import LibraryTables
+from kicad_primitives.kicad import KiCad
 
 
 class TableArtifactTests(unittest.TestCase):
@@ -26,13 +27,12 @@ class TableArtifactTests(unittest.TestCase):
             b' (lib (name "Old") (type "KiCad") (uri "/old.kicad_sym")))\n'
         )
         self.path.write_bytes(self.original)
-        self.tables = LibraryTables.open(
-            config_home=self.home, base_directory=self.root
-        )
+        with chdir(self.root):
+            self.tables = KiCad.load(self.home)
 
     def test_bare_save_changed_on_disk_and_validate_are_separate(self) -> None:
         """ADR 0010 D3: save checks nothing; the check and validate are own calls."""
-        table = self.tables.table("symbol", "global")
+        table = self.tables.symbol_table
         table.entry("Old").set_uri("/new.kicad_sym")
         table.entry("Old").set_uri("/old.kicad_sym")
         self.assertEqual(table.to_bytes(), self.original)
@@ -59,13 +59,13 @@ class TableArtifactTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), written)
 
     def test_changed_on_disk_for_a_table_missing_at_load(self) -> None:
-        table = self.tables.table("footprint", "global")
+        table = self.tables.footprint_table
         self.assertFalse(table.changed_on_disk())
         table.path.write_bytes(b"(fp_lib_table (version 7))\n")
         self.assertTrue(table.changed_on_disk())
 
     def test_edits_stay_pending_and_preserve_raw_rows_and_entry_identity(self) -> None:
-        table = self.tables.table("symbol", "global")
+        table = self.tables.symbol_table
         keep = table.entry("Keep")
         old = table.entry("Old")
         old.rename("Renamed")
@@ -78,9 +78,8 @@ class TableArtifactTests(unittest.TestCase):
         self.assertEqual(table.to_bytes(), expected)
         self.assertEqual(self.path.read_bytes(), self.original)
         self.assertTrue(table.is_modified)
-        self.assertTrue(self.tables.is_modified)
         self.assertEqual(
-            self.tables.resolve("Renamed", library_type="symbol").resolved_path,
+            self.tables.symbol_libraries.entry("Renamed").resolved_path,
             Path("/new.kicad_sym"),
         )
         old.set_uri("/new.kicad_sym")
@@ -95,7 +94,6 @@ class TableArtifactTests(unittest.TestCase):
         table.save()
         self.assertEqual(self.path.read_bytes(), table.to_bytes())
         self.assertFalse(table.is_modified)
-        self.assertFalse(self.tables.is_modified)
 
     def test_save_as_can_fork_readonly_or_linked_source_without_writing_it(
         self,
@@ -113,7 +111,7 @@ class TableArtifactTests(unittest.TestCase):
                     os.link(source, path)
                 else:
                     path.write_bytes(self.original)
-                table = LibraryTables.open(config_home=home).table("symbol", "global")
+                table = KiCad.load(home).symbol_table
                 table.entry("Old").set_uri("/forked.kicad_sym")
                 path.chmod(0o444)
                 home.chmod(0o555)
@@ -136,8 +134,7 @@ class TableArtifactTests(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.path.write_bytes(source)
-                context = LibraryTables.open(config_home=self.home)
-                table = context.table("symbol", "global")
+                table = KiCad.load(self.home).symbol_table
                 table.entry("Old").set_uri("/new")
                 expected = source.replace(b'"/old"', b'"/new"')
                 self.assertEqual(table.to_bytes(), expected)
@@ -153,7 +150,7 @@ class TableArtifactTests(unittest.TestCase):
         nested.write_bytes(
             b'(sym_lib_table (lib (name "Leaf") (type "KiCad") (uri "old.kicad_sym")))'
         )
-        table = self.tables.table("symbol", "global")
+        table = self.tables.symbol_table
         link = table.add_entry("Bundle", "nested-table", entry_type="Table")
         child = link.included_table
         self.assertIsNotNone(child)
@@ -161,24 +158,24 @@ class TableArtifactTests(unittest.TestCase):
         self.assertIs(link.included_table, child)
         child.entry("Leaf").set_uri("pending.kicad_sym")
         self.assertEqual(
-            self.tables.resolve("Leaf", library_type="symbol").resolved_path,
+            self.tables.symbol_libraries.entry("Leaf").resolved_path,
             self.root / "pending.kicad_sym",
         )
         self.assertIn(b'"old.kicad_sym"', nested.read_bytes())
 
     def test_missing_table_edits_do_not_create_a_file_until_save(self) -> None:
-        table = self.tables.table("footprint", "global")
+        table = self.tables.footprint_table
         table.add_entry("Mods", "Mods.pretty")
         self.assertFalse(table.path.exists())
         self.assertEqual(
-            self.tables.resolve("Mods", library_type="footprint").resolved_path,
+            self.tables.footprint_libraries.entry("Mods").resolved_path,
             self.root / "Mods.pretty",
         )
         table.save()
         self.assertTrue(table.path.is_file())
 
     def test_reading_a_missing_table_never_creates_it(self) -> None:
-        missing = self.tables.table("footprint", "global")
+        missing = self.tables.footprint_table
         self.assertEqual(missing.entries, ())
         self.assertFalse(missing.path.exists())
         for name in ("close", "discard", "is_closed", "__enter__", "__exit__"):
@@ -189,14 +186,14 @@ class TableArtifactTests(unittest.TestCase):
         self,
     ) -> None:
         self.path.chmod(0o640)
-        table = self.tables.table("symbol", "global")
+        table = self.tables.symbol_table
         entry = table.entry("Old")
         entry.rename("Renamed")
         expected = table.to_bytes()
         destination = self.root / "new-table"
         table.save_as(destination)
         self.assertEqual(table.path, destination)
-        self.assertIs(self.tables.table("symbol", "global"), table)
+        self.assertIs(self.tables.symbol_table, table)
         self.assertIs(table.entry("Renamed"), entry)
         self.assertEqual(destination.read_bytes(), expected)
         self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o640)
@@ -212,7 +209,7 @@ class TableArtifactTests(unittest.TestCase):
     def test_existing_symlink_and_unsafe_parent_save_as_fail_without_rebind(
         self,
     ) -> None:
-        table = self.tables.table("symbol", "global")
+        table = self.tables.symbol_table
         existing = self.root / "existing"
         existing.write_bytes(b"do not replace")
         link = self.root / "link"
@@ -247,7 +244,7 @@ class TableArtifactTests(unittest.TestCase):
     def test_save_as_flush_or_racing_collision_keeps_pending_source_and_original(
         self,
     ) -> None:
-        table = self.tables.table("symbol", "global")
+        table = self.tables.symbol_table
         table.entry("Old").set_uri("/pending.kicad_sym")
         expected = table.to_bytes()
         destination = self.root / "new-table"
@@ -282,7 +279,7 @@ class TableArtifactTests(unittest.TestCase):
         self.assertFalse(any(p.suffix == ".tmp" for p in self.root.iterdir()))
 
     def test_links_modes_and_replacement_failure(self) -> None:
-        table = self.tables.table("symbol", "global")
+        table = self.tables.symbol_table
         self.path.chmod(0o640)
         table.entry("Old").set_uri("/pending.kicad_sym")
         expected = table.to_bytes()
@@ -319,7 +316,7 @@ class TableArtifactTests(unittest.TestCase):
             b'(sym_lib_table (lib (name "A") (type "KiCad") (uri "/a"))'
             b' (lib (name "A") (type "KiCad") (uri "/b")))'
         )
-        table = self.tables.table("symbol", "global")
+        table = KiCad.load(self.home).symbol_table  # a new load reads the file
         self.assertEqual([e.uri for e in table.entries], ["/a", "/b"])
         for action in (
             lambda: table.entry("A"),

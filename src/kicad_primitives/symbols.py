@@ -262,8 +262,8 @@ class SymbolLibrary:
         parent must already exist in this library (copy parents first). Same
         library object delegates to :meth:`copy_symbol` rules. Missing targets,
         duplicates, and read-only formats fail without changing memory or disk.
-        Callers locate paths however they like (including
-        :class:`~kicad_primitives.tables.LibraryTables`); this method does not
+        Callers locate libraries however they like (including
+        :class:`~kicad_primitives.kicad.SymbolLibraries`); this method does not
         open tables itself.
         """
         if not isinstance(source_library, SymbolLibrary):

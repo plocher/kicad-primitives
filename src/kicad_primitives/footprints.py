@@ -311,6 +311,18 @@ class Footprint:
         self._fingerprint = Fingerprint.of(output, written)
         self._modified = False
 
+    def _rebind_renamed(
+        self, destination: Path, old_name: str, new_name: str, written: bytes
+    ) -> None:
+        """Level-1 rename support: apply KiCad's name rewrite to pending content.
+
+        The file at *destination* holds *written*. The edit mark is unchanged.
+        """
+        pending = _footprint_parse.renamed_source(self._source, old_name, new_name)
+        self._source = _footprint_parse.read_source(pending.encode("utf-8"))
+        self._path = destination
+        self._fingerprint = Fingerprint.of(written)
+
 
 def _check_destination(target: Path) -> None:
     """Refuse what ``save()``/``save_as()`` would refuse, without reading content."""

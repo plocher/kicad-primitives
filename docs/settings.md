@@ -18,7 +18,7 @@ The package remains pre-alpha (`0.0.0` informational).
 - **Supported, level 0:** `config_home_hint()`; `default_config_base()`; `versioned_config_dirs(base)`; `installed_kicad_version(kicad_cli=None)`; `TARGET_KICAD_VERSION`; `Settings.load(path)`; `Settings.empty(path)`; `path`, `path_variables`, `auto_backup`, and `data`.
 - **Supported, level 1:** `kicad_primitives.kicad.kicad_version(version=None, *, kicad_cli=None, ask_kicad=True)` and `kicad_primitives.kicad.config_dir(version=None, *, kicad_cli=None, ask_kicad=True)`.
 - **Defined, explicit failure:** a missing file (`FileNotFoundError`); a file that is not UTF-8 JSON with an object at the root (`InvalidSettingsError`); `save()` and `save_as(path)`, which exist and raise `OperationNotImplementedError` before they touch the disk (owner, 2026-12-08). The model has no edit operations yet.
-- **Later work:** the `KiCad` root (`KiCad.begin`, `KiCad.load`) joins the settings with the global tables (#92).
+- **Level 1:** the `KiCad` root (`KiCad.begin`, `KiCad.load`) joins the settings with the global tables ([kicad.md](kicad.md)).
 
 ## The configuration directory: level-0 pieces
 
@@ -66,7 +66,7 @@ config = config_dir("10.0")             # explicit version: runs nothing
 
 The call creates nothing. A test or a converter that must not depend on the machine passes its own directory and does not call `config_dir()`.
 
-Interim callers: `LibraryTables.open()` without `config_home`, and the asset copy of project save-as, use `config_dir(ask_kicad=False)`, so they run no KiCad (ADR 0009). ERC uses the full order with its own `kicad_cli`, because ERC runs KiCad.
+Callers: `KiCad.load()` without `config_home` uses the full order and can run `kicad-cli --version` ([kicad.md](kicad.md)). The asset copy of project save-as uses `config_dir(ask_kicad=False)`, so it runs no KiCad (ADR 0009). ERC uses the full order with its own `kicad_cli`, because ERC runs KiCad.
 
 ## Load
 

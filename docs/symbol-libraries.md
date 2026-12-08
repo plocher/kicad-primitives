@@ -21,13 +21,12 @@ Released donor dependencies wait for `1.0.0` on public PyPI ([ADR 0005](adr/0005
 ## Load and inspect
 
 ```python
+from kicad_primitives.kicad import KiCad
 from kicad_primitives.symbols import SymbolLibrary
-from kicad_primitives.tables import LibraryTables
 
 library = SymbolLibrary.load("Example.kicad_sym")
-# By nickname, until library collections land (#92): resolve, then load.
-tables = LibraryTables.open(config_home="/path/to/kicad/10.0")
-device = SymbolLibrary.load(tables.resolve("Device", library_type="symbol").resolved_path)
+# By nickname, through the level-1 root model (docs/kicad.md):
+device = KiCad.load("/path/to/kicad/10.0").symbol_libraries["Device"]
 new = SymbolLibrary.empty("New.kicad_sym")   # no file needed; save() creates it
 print(library.version)
 for symbol in library.symbols:
@@ -182,7 +181,7 @@ Replacement values must be strings without NUL and must encode as UTF-8.
 
 ## Limits
 
-- No discovery roots, project open, or schematic cache edit on this surface. To load by nickname, resolve the path with `LibraryTables.resolve()` first; `find_libraries` and `portable_uri` are on [tables.md](tables.md).
+- No discovery roots, project open, or schematic cache edit on this surface. To load by nickname, use the root model's `symbol_libraries` ([kicad.md](kicad.md)); `find_libraries` and `path_to_uri` are on [tables.md](tables.md).
 - No unit split/restructure beyond `ensure_body` on this surface.
 - `copy_symbol_from` does not open tables or resolve nicknames; pass loaded libraries.
 - `ensure_body` creates empty bodies only; it does not restructure multi-unit definitions.
