@@ -4,6 +4,7 @@ Date: 2026-11-11
 
 Status: Accepted by the owner on 2026-11-11. Decisions grilled with the owner on [#78](https://github.com/plocher/kicad-primitives/issues/78) on 2026-11-11, and reviewed on [PR #87](https://github.com/plocher/kicad-primitives/pull/87).
 Amended by the owner on 2026-12-07: level-1 Schematic.save() writes every sheet file, as KiCad does; ADR 0011 D3 no longer stays (see D4).
+Amended by the owner on 2026-12-09 (PR #102): D4 locks the #93 choices for `Project.begin` / `Project.load`, `root.add` (one project per root; shared table set and library cache; no back-reference on `Project`), ERC checking the model's library context, and `save_as` writing the project's table models and rebinding the project layer.
 
 Related: [ADR 0008](0008-artifact-objects-and-explicit-persistence.md), [ADR 0009](0009-primitives-not-an-executive.md), [ADR 0011](0011-schematic-document-model-save-and-revert.md), [ADR 0012](0012-future-mcp-tool-surface.md), [#79](https://github.com/plocher/kicad-primitives/issues/79) (sheet model and per-instance data).
 
@@ -193,16 +194,16 @@ A file kind with no loader gets a placeholder. The placeholder raises an explici
 ### D4. Level 1: the model
 
 - **The root.** `KiCad.begin(settings, symbol_table, footprint_table)` joins parts that are already loaded. It loads no files. The environment and the base directory default to the process's, read once in begin; a caller can pass its own. A test harness passes its own parts. `KiCad.load()` is built on `begin`: it finds the configuration directory, loads the three files, reads the path variables of the process environment, and joins them.
-- **A project** is an association of files: the project file, the sheet files, the tables, the board, and the settings for fabrication. `Project.begin(...)` joins loaded parts and loads no files, as `KiCad.begin` does. `Project.load(ref)` is built on it: it finds the project file, walks the sheet hierarchy, loads each sheet once, and joins them. The reference rule of ADR 0011 D2 stays.
-- **Models join the root by an explicit add.** Models are loaded independently. An add joins a project to the root, and the project tables then go over the global tables. A model that is not added works alone, but it cannot use what the root holds. Before the add, a project resolves only its own tables. A convenience can load and add in one call.
+- **A project** is an association of files: the project file, the sheet files, the tables, the board, and the settings for fabrication. `Project.begin(project_file, sheets, symbol_table, footprint_table, *, board=None)` joins loaded parts and loads no files, as `KiCad.begin` does. `sheets` are the sheet files of the hierarchy; `board` is the `.kicad_pcb` bytes or `None` until the PCB work (#34). `Project.load(ref)` is built on it: it finds the project file, walks the sheet hierarchy, loads each sheet once, loads the project tables (empty models when absent) and the board, and joins them. A missing child sheet file fails the load (KiCad instead shows an empty sheet; we refuse so a save cannot create the file). The reference rule of ADR 0011 D2 stays.
+- **Models join the root by an explicit add.** Models are loaded independently. `root.add(project)` (convenience `root.load_project(ref)`) joins one project to the root, as KiCad has one active project; two projects at once are two roots. Before the add, a project resolves only its own tables, with its `text_variables` and `KIPRJMOD` (no settings variables and no environment). After the add, the project tables go over the global tables, `KIPRJMOD` and the base directory are the project directory, and `project.symbol_libraries` and `root.symbol_libraries` (and the footprint pair) share one table set and one library cache, so they return the same objects. `Project` keeps no back-reference to its root; membership stays in the root's table record, and `root.project` names the project.
 - **Tables.** A table can include other table files. The set of tables is a level-1 association that follows KiCad's include rule.
 - **Parts are single inside one model.** A part reached twice is the same object. Two loads of the same project are two models.
 - **Libraries are reached through the model.** By nickname, a library loads on first use. Listing nicknames loads no library. By path, a library joins the same collection, marked as not in a table. The table file does not change.
-- **Adding a library to a table** is `table.add(lib, nickname)` on an explicit table. The URI takes the form that fits that table. Like KiCad, the nickname defaults to the file stem.
+- **Adding a library to a table** is `coll.add(lib, nickname=None, *, table)` on an explicit table of the model. The URI takes the form that fits that table. Like KiCad, the nickname defaults to the file stem.
 - **The project lock.** `open` takes the locks that KiCad takes for a project session. `close` releases them. This uses the level-0 lock block.
-- **Project save** writes every sheet file, children before parents, as KiCad does (owner, 2026-12-07; replaces ADR 0011 D3).
+- **Project save** writes every sheet file, children before parents, as KiCad does (owner, 2026-12-07; replaces ADR 0011 D3). The project tables save themselves (`project.symbol_table.save()`), as the root's tables do. `project.save_as` writes the project table models (and loaded project-local nested tables) with their pending content and the URI rewrite, resolves URIs with the model's path variables, refuses a table whose file changed on disk since the load, and rebinds the project layer, also in a root.
 - **Settings are plain data** read from the configuration, such as `auto_backup`.
-- **Netlist, ERC, and SVG** stay with KiCad for now. A netlist made from the model is a future aim, because the model already holds the data. ERC and DRC stay with KiCad. ADR 0012 section 9 governs each move.
+- **Netlist, ERC, and SVG** stay with KiCad for now. ERC checks the model's library context (the project's table models, and in a root the global tables and path variables) and reads no configuration file itself; a project with no root stages only its own rows, and KiCad resolves other nicknames from its own configuration. A netlist made from the model is a future aim, because the model already holds the data. ERC and DRC stay with KiCad. ADR 0012 section 9 governs each move.
 
 A client that works at level 1 reaches sheets as parts of the project. It does not load a sheet file itself.
 
@@ -233,7 +234,7 @@ while todo:
 
 # Level 1: join. These calls load no files.
 root    = KiCad.begin(settings, global_syms, global_fps)
-project = Project.begin(project_file, sheets, project_syms, project_fps)
+project = Project.begin(project_file, sheets.values(), project_syms, project_fps)
 root.add(project)                                   # project tables now go over the global ones
 
 lib = project.symbol_libraries["Device"]            # this library file loads here, on first use
@@ -334,7 +335,7 @@ Done at acceptance, on 2026-11-11:
 - The index, ADR 0008, ADR 0009, ADR 0011, and ADR 0012 carry amendment notes.
 - #78 is closed, and the map has its line.
 
-Until the implementation tickets land, the code keeps the earlier lifecycle. The usage pages describe the code, so each page changes with its ticket.
+Until the implementation tickets land, the code keeps the earlier lifecycle. The usage pages describe the code, so each page changes with its ticket. (Update 2026-12-09: steps 1–3 and 5–7 are landed in #89–#93, #99, and #100; step 4, the lock block, is #94.)
 
 A possible order for the implementation tickets:
 
