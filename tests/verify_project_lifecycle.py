@@ -1,4 +1,4 @@
-"""Opt-in native Project save/close/backup checks on disposable data only (ADR 0011)."""
+"""Opt-in native Project load/save/backup checks on disposable data only (ADR 0010)."""
 
 import argparse
 import shutil
@@ -8,7 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from kicad_primitives._kicad_cli import resolve_kicad_cli
-from kicad_primitives.projects import Project, ProjectLifecycleError
+from kicad_primitives.kicad import KiCad
+from kicad_primitives.projects import Project
 
 # Independently authored empty native data header, not KiCad implementation code.
 # KiCad 10.0.1 SEXPR_BOARD_FILE_VERSION=20260206. The 79-byte native QA data at
@@ -17,14 +18,15 @@ _EMPTY_BOARD = b'(kicad_pcb (version 20260206) (generator "pcbnew") (generator_v
 
 
 def main() -> None:
-    """Prove clean close, a client netlist check, a plain save, and an exact backup."""
+    """Prove a clean load, a client netlist check, a plain save, and an exact backup."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kicad-cli", type=Path)
     args = parser.parse_args()
     cli = resolve_kicad_cli(args.kicad_cli)
     fixture = Path(__file__).parent / "fixtures/schematics/attribute-edit"
     with TemporaryDirectory(prefix="kp-native-project-") as temporary:
-        root = Path(temporary).resolve()
+        root = Path(temporary).resolve() / "project"
+        root.mkdir()
         for path in fixture.glob("*.kicad_*"):
             shutil.copyfile(path, root / path.name)
         pro = root / "cpNode-IOX.kicad_pro"
@@ -52,11 +54,13 @@ def main() -> None:
         prl = pro.with_suffix(".kicad_prl")
         assert prl.is_file()
         originals = {p: (p.read_bytes(), p.stat().st_ino) for p in (pro, sch, pcb, prl)}
-        probe = Project.open(pro)
+        probe = Project.load(pro)
         probe.schematic().files[0].symbol("R3")
-        probe.close()
+        del probe  # a model has no close; dropping it writes nothing
         assert {p: (p.read_bytes(), p.stat().st_ino) for p in originals} == originals
-        project = Project.open(pro, on_close="raise")
+        config = root.parent / "config"  # an empty KiCad config directory
+        config.mkdir()
+        project = KiCad.load(config).load_project(pro)  # the level-1 convenience
         archive_path = project.backup(project.backup_directory)
         with zipfile.ZipFile(archive_path) as archive:
             assert set(archive.namelist()) == {pro.name, sch.name, pcb.name, prl.name}
@@ -78,21 +82,14 @@ def main() -> None:
             assert (path.read_bytes(), path.stat().st_ino) == originals[path]
         assert project.schematic().files[0] is schematic
         assert schematic.symbol("R3") is placed
-        project.close()
-        try:
-            placed.set_attribute("Value", "late")
-        except ProjectLifecycleError:
-            pass
-        else:
-            raise AssertionError("An exited Project retained an editable placement")
-        second = Project.open(pro, on_close="discard")
+        second = Project.load(pro)
         second.schematic().files[0].symbol("R3").set_attribute("Value", "33K")
-        second.close()
+        del second  # unsaved edits in a dropped model are gone
         assert sch.read_bytes() == pending
         print(
-            "Native Project lifecycle passed: clean close without writes, exact backup "
+            "Native Project lifecycle passed: clean load without writes, exact backup "
             "of disk state, equal netlist after an attribute edit, plain save of the "
-            "changed sheet only, lock as a query, stable/dead handles, discard close."
+            "schematic only, lock as a query, stable handles, dropped edits gone."
         )
 
 

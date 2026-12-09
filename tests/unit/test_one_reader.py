@@ -49,27 +49,38 @@ class OneReaderTests(unittest.TestCase):
         for name in ("Settings", "ProjectFile", "config_dir", "LibraryTables"):
             self.assertFalse(hasattr(tables, name), name)
 
-    def test_erc_context_reads_settings_through_settings(self) -> None:
-        demo = Project.open(self.project)
-        with patch.object(Settings, "load", wraps=Settings.load) as settings:
-            variables = _erc_context._variables(demo, self.home)
-        settings.assert_called_once_with(self.home / "kicad_common.json")
-        self.assertEqual(variables["KICAD_USER_LIB"], "/libs")
+    def test_erc_context_reads_no_configuration_file(self) -> None:
+        # ERC checks the model (owner, #93): its variables are the root's.
+        root = kicad.KiCad.load(self.home)
+        demo = root.load_project(self.project)
+        with (
+            patch.object(Settings, "load", side_effect=AssertionError("read")),
+            patch.object(kicad, "config_dir", side_effect=AssertionError("dir")),
+        ):
+            home, _symbols, _footprints = _erc_context.library_table_snapshot(demo)
+            alone, _symbols, _footprints = _erc_context.library_table_snapshot(
+                Project.load(self.project)
+            )
+        self.assertEqual((home, alone), (self.home, None))
+        self.assertEqual(
+            demo._library_tables().path_variables["KICAD_USER_LIB"], "/libs"
+        )
+        for name in ("config_dir", "Settings", "_variables", "_settings_variables"):
+            self.assertFalse(hasattr(_erc_context, name), name)
 
     def test_project_reads_its_file_through_project_file(self) -> None:
         with patch.object(ProjectFile, "load", wraps=ProjectFile.load) as project:
-            demo = Project.open(self.project)
+            demo = Project.load(self.project)
         project.assert_called_once_with(self.project / "demo.kicad_pro")
         self.assertEqual(dict(demo.text_variables), {"REV": "B"})
 
     def test_erc_snapshot_walks_tables_through_the_level_one_set(self) -> None:
-        demo = Project.open(self.project)
-        variables = _erc_context._variables(demo, self.home)
+        demo = Project.load(self.project)
         with patch.object(
             kicad._TableSet, "leaves", autospec=True, side_effect=kicad._TableSet.leaves
         ) as leaves:
             _erc_context._snapshot_kind(
-                demo, self.home, variables, "symbol", "sym_lib_table", ".kicad_sym"
+                demo._library_tables(), "symbol", "sym_lib_table", ".kicad_sym"
             )
         leaves.assert_called_once()
         self.assertTrue(leaves.call_args.kwargs["strict"])

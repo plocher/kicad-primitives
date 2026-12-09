@@ -19,7 +19,7 @@ def main() -> None:
         root = Path(temp)
         for path in fixture.glob("*.kicad_*"):
             shutil.copyfile(path, root / path.name)
-        project = Project.open(root)
+        project = Project.load(root)
         schematic = project.schematic().files[0]
         original = schematic.to_bytes()
         before = obtain_netlist(schematic.path, kicad_cli=args.kicad_cli)
@@ -64,13 +64,14 @@ def main() -> None:
         assert len(after.nets) == 6
         assert all(len(net.nodes) == 1 for net in after.nets)
         assert not project.is_modified
-        inode = schematic.path.stat().st_ino
+        # Since #89 every bare save is an atomic replace: same bytes, new inode.
+        saved = schematic.path.read_bytes()
         schematic.save()
-        assert schematic.path.stat().st_ino == inode
+        assert schematic.path.read_bytes() == saved
         print(
             "Native KiCad gate passed: Value, inserted escaped Unicode MPN, "
             "W->Power alias deletion, pending Project.netlist equal to before, "
-            "six singleton nets, explicit save, exact no-op."
+            "six singleton nets, explicit save, unchanged save writes the same bytes."
         )
 
 

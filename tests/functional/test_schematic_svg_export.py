@@ -13,9 +13,9 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from kicad_primitives.netlist import KicadCliNotFoundError
-from kicad_primitives.projects import Project, ProjectLifecycleError
+from kicad_primitives.projects import Project
 from kicad_primitives.schematics import (
-    InvalidSchematicError,
+    SchematicConflictError,
     SchematicSvgError,
     SchematicSvgExport,
     UnsupportedSchematicOperationError,
@@ -77,7 +77,7 @@ class SchematicSvgExportTests(unittest.TestCase):
         self.cli = self.base / "fake-cli"
         self.cli.write_text(FAKE_CLI, encoding="utf-8")
         self.cli.chmod(0o755)
-        self.project = Project.open(self.directory)
+        self.project = Project.load(self.directory)
         self.out = self.base / "svg"
 
     def export(self, mode: str = "", **kwargs: object) -> SchematicSvgExport:
@@ -121,7 +121,7 @@ class SchematicSvgExportTests(unittest.TestCase):
                         b'"Sheetname" "Child"', f'"Sheetname" "{name}"'.encode()
                     )
                 )
-                project = Project.open(self.directory)
+                project = Project.load(self.directory)
                 out = self.base / f"svg-{index}"
                 with patch.dict(os.environ, {"KP_MODE": ""}):
                     result = project.export_svgs(out, kicad_cli=self.cli)
@@ -149,7 +149,7 @@ class SchematicSvgExportTests(unittest.TestCase):
                         b"(generator eeschema)", b"(generator eeschema) " + extra
                     )
                 )
-                project = Project.open(self.directory)
+                project = Project.load(self.directory)
                 out = self.base / f"collide-{index}"
                 with self.assertRaises(SchematicSvgError):
                     project.export_svgs(out, kicad_cli=self.base / "missing")
@@ -213,27 +213,26 @@ class SchematicSvgExportTests(unittest.TestCase):
         self.assertIn("boom", str(caught.exception))
         self.assertFalse(self.out.exists())
 
-    def test_locked_project_exports_and_closed_or_unsupported_fail(self) -> None:
+    def test_locked_project_exports_and_unsupported_or_missing_fail(self) -> None:
         (self.directory / "~board.kicad_pro.lck").touch()
-        locked = Project.open(self.directory)
+        locked = Project.load(self.directory)
         self.assertEqual(len(locked.export_svgs(self.out, kicad_cli=self.cli).files), 2)
         other = self.base / "other-project"
         other.mkdir()
         (other / "board.kicad_sch").write_bytes(
             (self.directory / "board.kicad_sch").read_bytes()
         )
+        (other / "sub").mkdir()
+        (other / "sub/child.kicad_sch").write_bytes(self.child.read_bytes())
         (other / "other.kicad_pro").write_text(
             '{"schematic": {"top_level_sheets": [{"filename": "board.kicad_sch"}]}}',
             encoding="utf-8",
         )
         with self.assertRaises(UnsupportedSchematicOperationError):
-            Project.open(other).export_svgs(self.base / "other", kicad_cli=self.cli)
+            Project.load(other).export_svgs(self.base / "other", kicad_cli=self.cli)
         self.child.unlink()
-        with self.assertRaises(InvalidSchematicError):
+        with self.assertRaises(SchematicConflictError):
             self.project.export_svgs(self.base / "gone", kicad_cli=self.cli)
-        self.project.discard()
-        with self.assertRaises(ProjectLifecycleError):
-            self.project.export_svgs(self.base / "closed", kicad_cli=self.cli)
 
 
 if __name__ == "__main__":

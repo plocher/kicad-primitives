@@ -67,11 +67,14 @@ class ErcSnapshot:
     """Checked pending snapshot plus ERC's original library-registration provenance.
 
     ``project`` is the shared :class:`~kicad_primitives.projects.ProjectSnapshot`
-    of project settings and checked hierarchy content.
+    of project settings and checked hierarchy content. ``config_home`` is
+    the config directory of the root that holds the project, or ``None``
+    for a project with no root. The two hashes are of the staged tables:
+    the model's winning library rows.
     """
 
     project: ProjectSnapshot
-    config_home: Path
+    config_home: Path | None
     symbol_table_sha256: str
     footprint_table_sha256: str
 

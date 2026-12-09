@@ -72,7 +72,7 @@ class EmbeddedRestoreTests(unittest.TestCase):
             f"(kicad_symbol_lib (version 20251024) {PARENT})", encoding="utf-8"
         )
         self.parent = SymbolLibrary.load(self.parent_path)
-        self.project = Project.open(self.directory)
+        self.project = Project.load(self.directory)
         self.schematic = self.project.schematic().files[0]
 
     def reopen_parent(self) -> SymbolLibrary:
@@ -142,7 +142,7 @@ class EmbeddedRestoreTests(unittest.TestCase):
     def test_crlf_quoted_multiline_and_unknown_payload_are_not_reindented(self) -> None:
         source = SOURCE.replace("\n", "\r\n")
         self.path.write_bytes(source.encode())
-        schematic = Project.open(self.directory).schematic().files[0]
+        schematic = Project.load(self.directory).schematic().files[0]
         parent = PARENT.replace(
             "new graphics", 'new \\"quoted\\" graphics\nliteral second line'
         ).replace("\n", "\r\n")
@@ -198,7 +198,7 @@ class EmbeddedRestoreTests(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.path.write_bytes(source.encode())
-                schematic = Project.open(self.directory).schematic().files[0]
+                schematic = Project.load(self.directory).schematic().files[0]
                 with self.assertRaises(error):
                     schematic.embedded_symbol("Test:Part").update_from_library(
                         self.parent, "Parent"
@@ -237,7 +237,7 @@ class EmbeddedRestoreTests(unittest.TestCase):
                 self.reopen_parent(), "Parent"
             )
         self.path.write_bytes(SOURCE.replace("20260306", "20250114").encode())
-        old = Project.open(self.directory).schematic().files[0]
+        old = Project.load(self.directory).schematic().files[0]
         with self.assertRaises(UnsupportedSchematicOperationError):
             old.embedded_symbol("Test:Part").update_from_library(self.parent, "Parent")
         self.assertEqual(self.schematic.to_bytes(), SOURCE.encode())
@@ -268,7 +268,7 @@ class EmbeddedRestoreTests(unittest.TestCase):
         native.mkdir()
         for path in (fixtures / "embedded-restore").glob("*.kicad_*"):
             shutil.copyfile(path, native / path.name)
-        project = Project.open(native / "cpNode-IOX.kicad_pro")
+        project = Project.load(native / "cpNode-IOX.kicad_pro")
         schematic = project.schematic().files[0]
         parent = SymbolLibrary.load(native / "parent.kicad_sym")
         schematic.embedded_symbol("SPCoast:R").update_from_library(parent, "R")
@@ -288,7 +288,7 @@ class EmbeddedRestoreTests(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.path.write_bytes(source.encode())
-                project = Project.open(self.directory)
+                project = Project.load(self.directory)
                 schematic = project.schematic().files[0]
                 lib_id = "Part" if '"Part"' in source else "Test:Part"
                 schematic.embedded_symbol(lib_id).update_from_library(
@@ -297,7 +297,6 @@ class EmbeddedRestoreTests(unittest.TestCase):
                 self.assertIn(b"pin passive", schematic.to_bytes())
                 self.assertTrue(project.is_modified)
                 self.assertEqual(self.path.read_bytes(), source.encode())
-                project.discard()
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ def main() -> None:
         root = Path(temp)
         for path in (fixtures / "embedded-restore").glob("*.kicad_*"):
             shutil.copyfile(path, root / path.name)
-        project = Project.open(root / "cpNode-IOX.kicad_pro")
+        project = Project.load(root / "cpNode-IOX.kicad_pro")
         schematic = project.schematic().files[0]
         parent = SymbolLibrary.load(root / "parent.kicad_sym")
         original = schematic.to_bytes()

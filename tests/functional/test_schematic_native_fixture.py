@@ -17,7 +17,7 @@ class NativeSchematicTests(unittest.TestCase):
             root = Path(temp)
             for path in FIXTURE.glob("*.kicad_*"):
                 shutil.copyfile(path, root / path.name)
-            project = Project.open(root)
+            project = Project.load(root)
             schematic = project.schematic().files[0]
             original = schematic.path.read_bytes()
             self.assertEqual(schematic.version, 20260306)

@@ -31,8 +31,6 @@ def _internal_path(project: Project, path: Path) -> Path:
 
 def _hierarchy(project: Project) -> tuple[SheetFile, ...]:
     """Return the loaded hierarchy, strict about missing and external sheets."""
-    if project.schematic_file is None:
-        return ()
     files = project.schematic().files
     for sheet_file in files:
         _internal_path(project, sheet_file.path)

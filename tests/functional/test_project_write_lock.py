@@ -13,7 +13,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from kicad_primitives.projects import Project
-from tests.kicad_stub import use_fake_kicad_cli
 
 SHEET = (
     '(kicad_sch (version 20260306) (uuid "00000000-0000-4000-8000-000000000001")'
@@ -28,7 +27,6 @@ class LockQueryTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve() / "board"
         self.root.mkdir()
-        use_fake_kicad_cli(self, self.root.parent)  # save-as asks kicad-cli
         (self.root / "board.kicad_pro").write_text(
             json.dumps({"meta": {"version": 1}}), encoding="utf-8"
         )
@@ -38,7 +36,7 @@ class LockQueryTests(unittest.TestCase):
         )
 
     def test_lock_path_and_unlocked_by_default(self) -> None:
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         self.assertEqual(project.lock_file, self.root / "~board.kicad_pro.lck")
         self.assertFalse(project.is_locked)
 
@@ -49,27 +47,24 @@ class LockQueryTests(unittest.TestCase):
                 lock = self.root / f"~{name}.lck"
                 lock.write_text("kicad", encoding="utf-8")
                 try:
-                    self.assertTrue(Project.open(self.root).is_locked)
+                    self.assertTrue(Project.load(self.root).is_locked)
                 finally:
                     lock.unlink()
         child_lock = self.root / "~child.kicad_sch.lck"
         child_lock.write_text("kicad", encoding="utf-8")
-        project = Project.open(self.root)
-        self.assertFalse(project.is_locked)  # The child is not loaded yet.
-        project.schematic()
-        self.assertTrue(project.is_locked)
+        self.assertTrue(Project.load(self.root).is_locked)  # loaded with the project
 
     def test_dangling_link_lock_counts_and_donor_basename_does_not(self) -> None:
         (self.root / "board.lck").write_bytes(b"not a native KiCad lock")
-        self.assertFalse(Project.open(self.root).is_locked)
+        self.assertFalse(Project.load(self.root).is_locked)
         lock = self.root / "~board.kicad_pro.lck"
         lock.symlink_to(self.root / "missing")
-        self.assertTrue(Project.open(self.root).is_locked)
+        self.assertTrue(Project.load(self.root).is_locked)
 
     def test_writes_do_not_consult_locks_and_never_touch_them(self) -> None:
         lock = self.root / "~board.kicad_pro.lck"
         lock.write_bytes(b"peer owns unsaved buffers")
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         self.assertTrue(project.is_locked)
         project.schematic().files[1].validate()
         project.save()

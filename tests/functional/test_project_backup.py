@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from kicad_primitives.projects import Project, ProjectLifecycleError
+from kicad_primitives.projects import Project
 from tests.functional.test_schematic_editing import SOURCE
 
 
@@ -35,7 +35,7 @@ class ProjectBackupTests(unittest.TestCase):
             return {name: opened.read(name) for name in opened.namelist()}
 
     def test_backup_archives_disk_state_without_saving(self) -> None:
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         project.schematic().files[0].symbol("R1").set_attribute("Value", "22K")
         inode = self.sch.stat().st_ino
         archive = project.backup(project.backup_directory)
@@ -66,9 +66,14 @@ class ProjectBackupTests(unittest.TestCase):
             name = f"asset.{extension}"
             (self.root / name).write_bytes(name.encode())
             expected[name] = name.encode()
-        for name in ("fp-lib-table", "sym-lib-table", "design-block-lib-table"):
-            (self.root / name).write_bytes(b"rows")
-            expected[name] = b"rows"
+        # The project tables load with the project, so they are real tables.
+        for name, raw in (
+            ("fp-lib-table", b"(fp_lib_table (version 7))\n"),
+            ("sym-lib-table", b"(sym_lib_table (version 7))\n"),
+            ("design-block-lib-table", b"rows"),
+        ):
+            (self.root / name).write_bytes(raw)
+            expected[name] = raw
         (self.root / "legit-backups").mkdir()
         (self.root / "legit-backups/asset.json").write_bytes(b"local data")
         expected["legit-backups/asset.json"] = b"local data"
@@ -76,7 +81,7 @@ class ProjectBackupTests(unittest.TestCase):
             (self.root / name).mkdir()
             (self.root / name / "omit.json").write_bytes(b"omit")
         (self.root / "unrelated.txt").write_bytes(b"omit")
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         self.assertEqual(
             self.members(project.backup(project.backup_directory)), expected
         )
@@ -88,14 +93,14 @@ class ProjectBackupTests(unittest.TestCase):
 
     def test_destination_outside_the_project_and_created_when_missing(self) -> None:
         outside = self.root.parent / "elsewhere"
-        archive = Project.open(self.root).backup(outside)
+        archive = Project.load(self.root).backup(outside)
         self.assertEqual(archive.parent, outside)
         self.assertIn("board.kicad_sch", self.members(archive))
         with self.assertRaises(FileNotFoundError):
-            Project.open(self.root).backup(self.root.parent / "missing/parent")
+            Project.load(self.root).backup(self.root.parent / "missing/parent")
 
     def test_same_second_backups_never_overwrite(self) -> None:
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         with patch("kicad_primitives._project_backup.datetime") as clock:
             clock.now.return_value.strftime.return_value = "2026-10-27_010203"
             for _ in range(3):
@@ -110,7 +115,7 @@ class ProjectBackupTests(unittest.TestCase):
         )
 
     def test_size_limit_prunes_oldest_and_keeps_the_new_archive(self) -> None:
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         with patch("kicad_primitives._project_backup.datetime") as clock:
             clock.now.return_value.strftime.return_value = "2026-10-27_010203"
             project.backup(project.backup_directory)
@@ -131,7 +136,7 @@ class ProjectBackupTests(unittest.TestCase):
         self.assertTrue(unrelated.exists())
 
     def test_invalid_size_limits_fail_before_writing(self) -> None:
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         for value in (0, -1, True, "100"):
             with (
                 self.subTest(value=value),
@@ -156,18 +161,12 @@ class ProjectBackupTests(unittest.TestCase):
                     if kind == "unreadable":
                         path.chmod(0o000)
                 try:
-                    project = Project.open(self.root)
+                    project = Project.load(self.root)
                     with self.assertRaises((OSError, ValueError)):
                         project.backup(project.backup_directory)
                     self.assertFalse(self.archives())
                 finally:
                     path.unlink()
-
-    def test_closed_project_cannot_back_up(self) -> None:
-        project = Project.open(self.root)
-        project.discard()
-        with self.assertRaises(ProjectLifecycleError):
-            project.backup(self.root / "board-backups")
 
 
 if __name__ == "__main__":

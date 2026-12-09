@@ -7,9 +7,11 @@ Donor anchors (behavior only; jBOM product UX and stderr chatter stay behind):
 
 Package policy improvements locked here:
 - Sheetfile paths resolve relative to the parent sheet directory, not the project root.
-- Opening accepts a project directory or the path of any file in it; the
+- Project.load accepts a project directory or the path of any file in it; the
   directory must hold exactly one .kicad_pro (jBOM rule, ADR 0011 D2).
 - Root sheet files come from top_level_sheets, else <name>.kicad_sch, and must exist.
+- Load walks the hierarchy and loads each sheet file once (ADR 0010 D4); a
+  missing child sheet file raises (owner, #93).
 - text_variables absent/empty/null is a normal empty map, not an error.
 """
 
@@ -22,6 +24,11 @@ from tempfile import TemporaryDirectory
 from types import MappingProxyType
 
 from kicad_primitives.projects import InvalidProjectError, Project
+from kicad_primitives.schematics import InvalidSchematicError
+
+
+def _paths(project: Project) -> tuple[Path, ...]:
+    return tuple(f.path for f in project.schematic().files)
 
 
 class ProjectCase(unittest.TestCase):
@@ -48,7 +55,7 @@ class OpenAndDiscoveryTests(ProjectCase):
         sch = self.write("board.kicad_sch", "(kicad_sch (version 20250114))")
         pcb = self.write("board.kicad_pcb", "(kicad_pcb (version 20241229))")
 
-        project = Project.open(self.root)
+        project = Project.load(self.root)
 
         self.assertEqual(project.directory, self.root.resolve())
         self.assertEqual(project.project_file, pro.resolve())
@@ -60,7 +67,7 @@ class OpenAndDiscoveryTests(ProjectCase):
         pro = self.write_json("nested/board.kicad_pro", {"meta": {"version": 1}})
         sch = self.write("nested/board.kicad_sch", "(kicad_sch (version 20250114))")
 
-        project = Project.open(pro)
+        project = Project.load(pro)
 
         self.assertEqual(project.directory, pro.parent.resolve())
         self.assertEqual(project.project_file, pro.resolve())
@@ -70,7 +77,7 @@ class OpenAndDiscoveryTests(ProjectCase):
 
     def test_empty_directory_requires_project_file(self) -> None:
         with self.assertRaises(InvalidProjectError) as cm:
-            Project.open(self.root)
+            Project.load(self.root)
         self.assertIn("Not a KiCad project", str(cm.exception))
 
     def test_multiple_projects_are_ambiguous_even_with_an_explicit_file(
@@ -82,7 +89,7 @@ class OpenAndDiscoveryTests(ProjectCase):
         for reference in (self.root, alpha):
             with self.subTest(reference=reference):
                 with self.assertRaises(InvalidProjectError) as cm:
-                    Project.open(reference)
+                    Project.load(reference)
                 self.assertIn("Ambiguous", str(cm.exception))
 
     def test_any_file_in_the_directory_is_a_project_reference(self) -> None:
@@ -91,7 +98,7 @@ class OpenAndDiscoveryTests(ProjectCase):
         notes = self.write("notes.txt", "not KiCad")
         for reference in (sch, notes):
             with self.subTest(reference=reference):
-                self.assertEqual(Project.open(reference).project_file, pro.resolve())
+                self.assertEqual(Project.load(reference).project_file, pro.resolve())
 
     def test_top_level_sheets_select_the_root_sheet_files(self) -> None:
         self.write_json(
@@ -107,7 +114,7 @@ class OpenAndDiscoveryTests(ProjectCase):
         )
         a = self.write("a.kicad_sch", "(kicad_sch (version 20250114))")
         b = self.write("b.kicad_sch", "(kicad_sch (version 20250114))")
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         self.assertEqual(project.root_sheet_files, (a.resolve(), b.resolve()))
         self.assertEqual(
             [f.path for f in project.schematic().root_files],
@@ -117,21 +124,21 @@ class OpenAndDiscoveryTests(ProjectCase):
     def test_missing_root_sheet_file_is_not_a_valid_project(self) -> None:
         self.write_json("board.kicad_pro", {"meta": {"version": 1}})
         with self.assertRaises(InvalidProjectError):
-            Project.open(self.root)
+            Project.load(self.root)
         self.write_json(
             "board.kicad_pro",
             {"schematic": {"top_level_sheets": [{"filename": "gone.kicad_sch"}]}},
         )
         self.write("board.kicad_sch", "(kicad_sch (version 20250114))")
         with self.assertRaises(InvalidProjectError):
-            Project.open(self.root)
+            Project.load(self.root)
 
     def test_schematic_prefers_project_stem_over_other_names(self) -> None:
         self.write_json("board.kicad_pro", {"meta": {"version": 1}})
         matching = self.write("board.kicad_sch", "(kicad_sch (version 20250114))")
         self.write("zzz.kicad_sch", "(kicad_sch (version 20250114))")
 
-        project = Project.open(self.root)
+        project = Project.load(self.root)
 
         self.assertEqual(project.schematic_file, matching.resolve())
 
@@ -140,7 +147,7 @@ class OpenAndDiscoveryTests(ProjectCase):
         normal = self.write("board.kicad_sch", "(kicad_sch (version 20250114))")
         self.write("_autosave-board.kicad_sch", "(kicad_sch (version 20250114))")
 
-        project = Project.open(self.root)
+        project = Project.load(self.root)
 
         self.assertEqual(project.schematic_file, normal.resolve())
 
@@ -149,7 +156,7 @@ class OpenAndDiscoveryTests(ProjectCase):
         self.write("_autosave-board.kicad_sch", "(kicad_sch (version 20250114))")
 
         with self.assertRaises(InvalidProjectError):
-            Project.open(self.root)
+            Project.load(self.root)
 
 
 class HierarchyTests(ProjectCase):
@@ -171,7 +178,7 @@ class HierarchyTests(ProjectCase):
         power = self.write("power.kicad_sch", "(kicad_sch (version 20250114))")
         mcu = self.write("mcu.kicad_sch", "(kicad_sch (version 20250114))")
 
-        files = Project.open(self.root).schematic_files()
+        files = _paths(Project.load(self.root))
 
         self.assertEqual(files, (main.resolve(), power.resolve(), mcu.resolve()))
 
@@ -200,14 +207,16 @@ class HierarchyTests(ProjectCase):
         # Trap: same basename under the project root must not win.
         self.write("leaf.kicad_sch", "(kicad_sch (version 20250114) (uuid wrong))")
 
-        files = Project.open(self.root).schematic_files()
+        files = _paths(Project.load(self.root))
 
         self.assertEqual(files, (main.resolve(), child.resolve(), leaf.resolve()))
         self.assertNotIn((self.root / "leaf.kicad_sch").resolve(), files)
 
-    def test_missing_child_sheet_is_skipped_without_aborting(self) -> None:
+    def test_missing_child_sheet_file_fails_the_load(self) -> None:
+        # KiCad shows a missing child as an empty sheet and reports an error;
+        # the package refuses, so a later save cannot create the file.
         self.write_json("main.kicad_pro", {"meta": {"version": 1}})
-        main = self.write(
+        self.write(
             "main.kicad_sch",
             """(kicad_sch (version 20250114)
   (sheet (at 1 1) (size 10 10)
@@ -220,25 +229,23 @@ class HierarchyTests(ProjectCase):
   )
 )""",
         )
-        present = self.write("present.kicad_sch", "(kicad_sch (version 20250114))")
+        self.write("present.kicad_sch", "(kicad_sch (version 20250114))")
 
-        files = Project.open(self.root).schematic_files()
+        with self.assertRaises(InvalidSchematicError) as cm:
+            Project.load(self.root)
+        self.assertIn("missing.kicad_sch", str(cm.exception))
 
-        self.assertEqual(files, (main.resolve(), present.resolve()))
-
-    def test_escaped_unicode_sheetfile_uses_structure_without_geometry_read(
-        self,
-    ) -> None:
+    def test_escaped_unicode_sheetfile_resolves(self) -> None:
         self.write_json("board.kicad_pro", {})
         name = 'blocks/quo"té sheet.kicad_sch'
         main = self.write(
             "board.kicad_sch",
-            f'(kicad_sch (version 20260306) (sheet (property "Sheetfile" {json.dumps(name, ensure_ascii=False)})))',
+            "(kicad_sch (version 20260306) (sheet (at 0 0) (size 1 1)"
+            f' (property "Sheetfile" {json.dumps(name, ensure_ascii=False)})))',
         )
         child = self.write(name, "(kicad_sch (version 20260306))")
         self.assertEqual(
-            Project.open(self.root).schematic_files(),
-            (main.resolve(), child.resolve()),
+            _paths(Project.load(self.root)), (main.resolve(), child.resolve())
         )
 
 
@@ -257,7 +264,7 @@ class TextVariablesTests(ProjectCase):
         )
         self.write("demo.kicad_sch", "(kicad_sch (version 20250114))")
 
-        project = Project.open(self.root)
+        project = Project.load(self.root)
 
         self.assertEqual(
             dict(project.text_variables),
@@ -283,7 +290,7 @@ class TextVariablesTests(ProjectCase):
                     json.dumps(payload), encoding="utf-8"
                 )
                 (root / "demo.kicad_sch").write_text("(kicad_sch (version 20250114))")
-                project = Project.open(root)
+                project = Project.load(root)
                 self.assertEqual(dict(project.text_variables), {})
 
     def test_non_string_entries_are_skipped(self) -> None:
@@ -292,18 +299,18 @@ class TextVariablesTests(ProjectCase):
             {"text_variables": {"OK": "yes", "BAD": 3, "ALSO": ["no"]}},
         )
         self.write("demo.kicad_sch", "(kicad_sch (version 20250114))")
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         self.assertEqual(dict(project.text_variables), {"OK": "yes"})
 
     def test_malformed_project_json_raises(self) -> None:
         self.write("demo.kicad_pro", "{not-json")
         with self.assertRaises(InvalidProjectError):
-            Project.open(self.root)
+            Project.load(self.root)
 
     def test_variables_mapping_is_read_only(self) -> None:
         self.write_json("demo.kicad_pro", {"text_variables": {"A": "1"}})
         self.write("demo.kicad_sch", "(kicad_sch (version 20250114))")
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         with self.assertRaises(TypeError):
             project.text_variables["B"] = "2"  # type: ignore[index]
 

@@ -75,7 +75,7 @@ def main() -> None:
             ("C1", "1"),
             ("C1", "2"),
         }
-        project = Project.open(pro)
+        project = Project.load(pro)
         document = project.schematic().files[0]
         child = project.schematic().file(child_path)
         placed = document.symbol("C0")
@@ -179,7 +179,6 @@ def main() -> None:
         assert not (destination / "Renamed-backups").exists()
         assert {p: (p.read_bytes(), p.stat().st_ino) for p in originals} == originals
         assert not project.is_modified
-        project.close()
         print(
             "Native Project save-as passed: exact root/child/JSON/PCB identity deltas, foreign groups, stable handles, named endpoints/full pins, equal netlists, original bytes/inodes, no ZIP."
         )

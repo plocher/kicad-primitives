@@ -43,7 +43,7 @@ class SchematicCase(unittest.TestCase):
     def project_with(self, sch_name: str, sch_body: str) -> Project:
         self.write(f"{sch_name}.kicad_pro", json.dumps({"meta": {"version": 1}}))
         self.write(f"{sch_name}.kicad_sch", sch_body)
-        return Project.open(self.root)
+        return Project.load(self.root)
 
 
 class OpenViaProjectTests(SchematicCase):
@@ -71,7 +71,7 @@ class OpenViaProjectTests(SchematicCase):
     def test_missing_root_schematic_raises(self) -> None:
         self.write("board.kicad_pro", json.dumps({"meta": {"version": 1}}))
         with self.assertRaises(InvalidProjectError):
-            Project.open(self.root)
+            Project.load(self.root)
 
     def test_open_child_sheet_path_must_belong_to_hierarchy(self) -> None:
         self.write("main.kicad_pro", json.dumps({"meta": {"version": 1}}))
@@ -97,7 +97,7 @@ class OpenViaProjectTests(SchematicCase):
     (property "Reference" "R9") (property "Value" "1"))
 )""",
         )
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         opened = project.schematic().file(child)
         self.assertEqual([s.reference for s in opened.symbols], ["C1"])
         with self.assertRaises(KeyError):
@@ -121,7 +121,7 @@ class OpenViaProjectTests(SchematicCase):
     (property "Reference" "C1") (property "Value" "10u"))
 )""",
         )
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         sheets = project.schematic().files
         self.assertEqual(
             [s.path.name for s in sheets],
@@ -224,13 +224,12 @@ class PlacedSymbolTests(SchematicCase):
             sch.symbol("R9")
 
     def test_invalid_schematic_fails_explicitly(self) -> None:
-        project = self.project_with("board", "(not_a_schematic)")
         with self.assertRaises(InvalidSchematicError):
-            project.schematic().files[0]
+            self.project_with("board", "(not_a_schematic)")
         bad = self.root / "board.kicad_sch"
         bad.write_bytes(b"\xff")
         with self.assertRaises(InvalidSchematicError):
-            project.schematic().files[0]
+            Project.load(self.root)
 
 
 class TitleBlockTests(SchematicCase):

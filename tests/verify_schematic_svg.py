@@ -23,7 +23,7 @@ def main() -> None:
         root.mkdir()
         for path in fixture.glob("*.kicad_*"):
             shutil.copyfile(path, root / path.name)
-        project = Project.open(root)
+        project = Project.load(root)
         schematic, child = project.schematic().files
         originals = {p: p.read_bytes() for p in (schematic.path, child.path)}
         reference = schematic.symbols[0].reference
@@ -61,7 +61,7 @@ def main() -> None:
         root_file.write_bytes(
             source.replace(b'"Sheetname" "shared1"', '"Sheetname" "Ünï/x"'.encode())
         )
-        renamed_project = Project.open(renamed)
+        renamed_project = Project.load(renamed)
         _root, renamed_child = renamed_project.schematic().files
         result = renamed_project.export_svgs(
             base / "svg-renamed", kicad_cli=args.kicad_cli

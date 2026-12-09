@@ -39,7 +39,7 @@ class SchematicSaveTests(unittest.TestCase):
         self.a_path.write_bytes(SOURCE.replace(b"R1", b"R2"))
         self.b_path = self.directory / "sub/b.kicad_sch"
         self.b_path.write_bytes(SOURCE.replace(b"R1", b"R3"))
-        self.project = Project.open(self.directory)
+        self.project = Project.load(self.directory)
         self.schematic = self.project.schematic()
         self.root, self.a, self.b = self.schematic.files
 
@@ -80,7 +80,7 @@ class SchematicSaveTests(unittest.TestCase):
     def test_validate_is_a_separate_call_that_save_does_not_run(self) -> None:
         old = SOURCE.replace(b"R1", b"R3").replace(b"20260306", b"20250114")
         self.b_path.write_bytes(old)
-        project = Project.open(self.directory)
+        project = Project.load(self.directory)
         root, _a, b = project.schematic().files
         root.symbol("R1").set_attribute("Value", "1K")
         # Public edits refuse read-only formats; force the flag to reach validate.
@@ -115,7 +115,7 @@ class SchematicSaveTests(unittest.TestCase):
         }
         for name, (apply, undo) in cases.items():
             with self.subTest(name=name):
-                project = Project.open(self.directory)
+                project = Project.load(self.directory)
                 root, a, b = project.schematic().files
                 for sheet, ref in ((root, "R1"), (a, "R2"), (b, "R3")):
                     sheet.symbol(ref).set_attribute("Value", name)
@@ -142,13 +142,12 @@ class SchematicSaveTests(unittest.TestCase):
                     undo()
                 project.save()  # A later save writes what is still unsaved.
                 self.assertFalse(project.is_modified)
-                project.discard()
 
     def test_symlinked_sheet_file_is_not_dereferenced(self) -> None:
         target = self.directory / "target.kicad_sch"
         self.b_path.rename(target)
         self.b_path.symlink_to(target)
-        project = Project.open(self.directory)
+        project = Project.load(self.directory)
         project.schematic().files[2].symbol("R3").set_attribute("Value", "3K")
         with self.assertRaises(SchematicSaveError):
             project.save()
@@ -171,7 +170,7 @@ class SchematicSaveTests(unittest.TestCase):
 
     def test_deleted_sheet_file_is_written_again(self) -> None:
         self.a_path.chmod(0o640)
-        project = Project.open(self.directory)
+        project = Project.load(self.directory)
         _root, a, _b = project.schematic().files
         a.symbol("R2").set_attribute("Value", "2K")
         self.a_path.unlink()
@@ -234,7 +233,7 @@ class SchematicSaveTests(unittest.TestCase):
         real_replace = os.replace
         for error in (OSError(errno.ENOSPC, "disk full"), OSError("unknown")):
             with self.subTest(error=error):
-                project = Project.open(self.directory)
+                project = Project.load(self.directory)
                 root, a, b = project.schematic().files
                 for sheet, ref in ((root, "R1"), (a, "R2"), (b, "R3")):
                     sheet.symbol(ref).set_attribute("Value", f"{id(error)}")
@@ -264,7 +263,6 @@ class SchematicSaveTests(unittest.TestCase):
                 self.assertEqual(self.a_path.read_bytes(), a_before)
                 self.assertTrue(a.is_modified)
                 self.assertFalse(b.is_modified or root.is_modified)
-                project.discard()
 
     def test_a_missing_unchanged_sheet_file_is_written_again(self) -> None:
         before = self.disk()
