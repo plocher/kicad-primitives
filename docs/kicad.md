@@ -4,22 +4,24 @@
 
 `kicad_primitives.kicad` is level 1 ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D4): what KiCad requires. It creates and manages the in-memory model that a client works in.
 
-- `KiCad` is the root model: the settings (`kicad_common.json`), the global symbol and footprint tables, and the path variables.
+- `KiCad` is the root model: the settings (`kicad_common.json`), the global symbol and footprint tables, the path variables, and at most one project.
 - `KiCad.begin(...)` joins parts that are already loaded. It loads no files. `KiCad.load()` is the convenience built on it.
+- `root.add(project)` joins one [project](projects.md); then the project tables go over the global tables. `root.load_project(ref)` is the convenience: `Project.load(ref)`, then the add.
 - `root.symbol_libraries` and `root.footprint_libraries` reach libraries through the model: by nickname on first use, or by path.
 - `LoadedFootprintLibrary` is a footprint library inside the model: the directory's table of contents plus one live footprint per file.
 - `kicad_version()` and `config_dir()` find the version and the configuration directory ([settings.md](settings.md#the-configuration-directory-level-1)).
 
-Projects join the root in [#93](https://github.com/plocher/kicad-primitives/issues/93) (`root.add(project)`). Until then, the root has only global tables. Level-0 files: [tables.md](tables.md), [symbol-libraries.md](symbol-libraries.md), [footprint-libraries.md](footprint-libraries.md), [settings.md](settings.md).
+Level-0 files: [tables.md](tables.md), [symbol-libraries.md](symbol-libraries.md), [footprint-libraries.md](footprint-libraries.md), [settings.md](settings.md).
 The package remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** `KiCad.begin(settings, symbol_table, footprint_table, *, environment=None, base_directory=None)`; `KiCad.load(config_home=None, version=None, *, kicad_cli=None, use_cache=True)`; `settings`, `config_dir`, `path_variables`, `base_directory`, `symbol_table`, `footprint_table`, `symbol_tables`, `footprint_tables`, `symbol_libraries`, `footprint_libraries`.
+- **Supported:** `KiCad.begin(settings, symbol_table, footprint_table, *, environment=None, base_directory=None)`; `KiCad.load(config_home=None, version=None, *, kicad_cli=None, use_cache=True)`; `add(project)`, `load_project(ref)`, `project`; `settings`, `config_dir`, `path_variables`, `base_directory`, `symbol_table`, `footprint_table`, `symbol_tables`, `footprint_tables`, `symbol_libraries`, `footprint_libraries`.
 - **Supported, collections:** `nicknames`, `entries`, `entry(nickname)`, `nickname in coll`, `coll[nickname]`, `coll.load(path)`, `coll.nickname_of(library)`, `coll.loaded`; `footprint_libraries.is_modified`.
 - **Supported, `LoadedFootprintLibrary`:** `LoadedFootprintLibrary.load(path)`; `contents`, `path`, `name`, `footprint(name)`, `footprints`, `is_modified`, `rename(old, new)`, `save(name)`, `delete(name)`.
 - **Supported, tables and registration:** `root.scope_of(table)`; `coll.add(library, nickname=None, *, table)` ([Register a library](#register-a-library)). A level-0 table carries no membership; the root keeps it.
-- **Later work:** project tables over global tables, `root.add(project)`, and `root.load_project(ref)` (#93).
+- **Defined, explicit failure:** `add` of a second project, of a project that is already in a root, or of a project whose loaded libraries or nested tables are other objects for the root's files (`ValueError`).
+- **Later work:** the project lock, `open()` and `close()` (#94).
 
 ## Begin and load
 
@@ -60,6 +62,34 @@ root = KiCad.load("/path/to/kicad/10.0")
 
 Path variables, later wins: the `kicad_common.json` variables; the synthetic `KICAD_CONFIG_HOME`; the `KICADn_*` directory aliases from `KICADn_MODEL_DIR`; the environment keys that start with `KICAD`, plus `KIPRJMOD`; the aliases again.
 
+## Add a project
+
+```python
+from kicad_primitives.kicad import KiCad
+from kicad_primitives.projects import Project
+
+root = KiCad.load()
+project = Project.load("/path/to/board")   # resolves only its own tables
+root.add(project)                          # project tables now go over the global ones
+assert root.project is project
+device = project.symbol_libraries["Device"]
+assert root.symbol_libraries["Device"] is device
+
+# The convenience gives the same result:
+project = KiCad.load().load_project("/path/to/board")
+```
+
+`root.add(project)` joins a project to the root. It loads no files.
+
+- The project's tables join the root's set in project scope. Project scope shadows global scope; inside a scope the last expanded leaf of a nickname wins.
+- The root's path variables get the project's `text_variables` and `KIPRJMOD`, the project directory. The project directory wins over a `KIPRJMOD` in the environment, as KiCad sets it for the active project.
+- Relative URIs use the project directory (`base_directory`), as the KiCad GUI does.
+- After the add, `project.symbol_libraries` and `root.symbol_libraries` resolve the same way and return the same library objects. Libraries and nested tables that the project or the root loaded before the add stay the same objects. `root.symbol_tables` lists the global tables, then the project's.
+- A root holds one project, as KiCad has one active project (`SETTINGS_MANAGER::LoadProject`; `LIBRARY_MANAGER` keeps one set of project tables). To work with two projects at once, use two roots: `KiCad.load()` twice, each with one project. Two loads are two models.
+- `add` refuses (`ValueError`), and changes nothing, when the root already holds a project, when the project is already in a root, or when the project and the root loaded two objects for one table or library file. A non-`Project` raises `TypeError`.
+- The project keeps no reference to the root. The root records which tables it holds, as it does for the global tables; `root.project` names its project.
+- A project save-as moves the project layer to the copy: the root's project tables become the copied tables, and `KIPRJMOD` is the new directory ([projects.md](projects.md#save-as-a-new-directory-and-name)).
+
 ## Libraries through the model
 
 ```python
@@ -83,6 +113,7 @@ root.symbol_table.save()                            # writes the table file
 - `coll.load(path)` returns the library at that path. A library already in the collection at that path, by nickname or by path, is returned again. Otherwise it joins, marked as not in a table. No table changes.
 - `nickname_of(library)` gives the nickname whose winning registration is that library, or `None`. Pending table edits count.
 - Inside one root, a part reached twice is the same object. Two roots are two models.
+- A project has the same collections ([projects.md](projects.md#libraries-through-the-project)).
 
 ### Register a library
 
@@ -92,7 +123,7 @@ entry = root.footprint_libraries.add(fp_lib, "Mine", table=root.footprint_table)
 print(root.scope_of(root.symbol_table))                    # "global"
 ```
 
-`coll.add(library, nickname=None, *, table)` registers a library on a table of this root, in memory. `table` is required: the target is always explicit (owner lock on #78; ADR 0010 D4). It is any table of that kind in `root.symbol_tables` or `root.footprint_tables`. The nickname defaults to the library's name, as KiCad does: the `.kicad_sym` file stem or the `.pretty` directory name without its suffix. The URI takes the form that fits the table's scope (`path_to_uri`): `${KIPRJMOD}/…` for a library under the project directory of a project table (#93); else the longest matching absolute path variable; else the absolute path. The library joins the collection if it has not. The table file changes only on its `save()`. A library of the wrong kind raises `TypeError`; a table not in this root, or of the other kind, and a duplicate nickname raise `ValueError`. `root.scope_of(table)` is `"global"` or `"project"` for a table in this root, else `None`.
+`coll.add(library, nickname=None, *, table)` registers a library on a table of this model, in memory. `table` is required: the target is always explicit (owner lock on #78; ADR 0010 D4). It is any table of that kind in `root.symbol_tables` or `root.footprint_tables`, or, for a project collection, `project.symbol_tables` or `project.footprint_tables`. The nickname defaults to the library's name, as KiCad does: the `.kicad_sym` file stem or the `.pretty` directory name without its suffix. The URI takes the form that fits the table's scope (`path_to_uri`): `${KIPRJMOD}/…` for a library under the project directory of a project table; else the longest matching absolute path variable; else the absolute path. The library joins the collection if it has not. The table file changes only on its `save()`. A library of the wrong kind raises `TypeError`; a table not in this model, or of the other kind, and a duplicate nickname raise `ValueError`. `root.scope_of(table)` is `"global"` or `"project"` for a table in this root, else `None`.
 
 ### Symbol libraries
 
@@ -132,7 +163,7 @@ library.delete("Legacy_New")                         # deletes the file; drops a
 
 ## Limits
 
-- No project tables yet (#93). The root resolves the global tables only.
+- One project per root.
 - No lock, and no `open` or `close` (#88).
 - Remote and plugin library types are stored, but resolution treats the URI as a filesystem path.
 - The root does not save. Each table saves itself; a footprint saves through its own `save()` or `LoadedFootprintLibrary.save(name)`.
@@ -142,12 +173,12 @@ library.delete("Legacy_New")                         # deletes the file; drops a
 - `MissingLibraryError` (a `KeyError` and a `LibraryTablesError`): no leaf has the nickname.
 - `InvalidSettingsError`, `InvalidLibraryTableError`: `KiCad.load` found an invalid file.
 - `KicadVersionError`: `KiCad.load` asked `kicad-cli` for its version and got none.
-- `ValueError`, `TypeError`: wrong parts for `begin`; a library that is not in a collection for `nickname_of`.
+- `ValueError`, `TypeError`: wrong parts for `begin`; an `add` that the root refuses; a library that is not in a collection for `nickname_of`.
 - `KeyError`, `FileExistsError`: `LoadedFootprintLibrary.footprint`, `rename`, and `delete` on a missing or existing file.
 
 ## Tests
 
-Gates for the root, the collections, and the loaded footprint library are in `tests/functional/test_kicad_root.py`. `tests/unit/test_level_imports.py` proves that `kicad_primitives.kicad` imports only public level-0 names and touches no private attribute of another object. ERC staging uses the same table set (`tests/unit/test_one_reader.py`). Resolution gates through the root are in `tests/functional/test_library_tables.py` and `tests/functional/test_table_artifacts.py`. `tests/unit/test_table_set.py` proves the internal project-over-global layering that #93 wires to `root.add(project)`.
+Gates for the root, the collections, and the loaded footprint library are in `tests/functional/test_kicad_root.py`. Gates for `add`, `load_project`, and the ADR 0010 D4 worked example are in `tests/functional/test_project_model.py`. `tests/unit/test_level_imports.py` proves that `kicad_primitives.kicad` imports only public level-0 names and touches no private attribute of another object. ERC staging uses the project's table set and reads no configuration file (`tests/unit/test_one_reader.py`). Resolution gates through the root are in `tests/functional/test_library_tables.py` and `tests/functional/test_table_artifacts.py`. `tests/unit/test_table_set.py` proves the internal project-over-global layering, the move of a project's own set into a root, and the save-as rebind.
 
 ```bash
 uv run python -m unittest discover -s tests -q

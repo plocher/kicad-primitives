@@ -34,8 +34,8 @@ No save runs KiCad, makes a backup, checks a lock, or verifies connectivity. A c
 from kicad_primitives.projects import Project
 from kicad_primitives.schematics import SheetFile
 
-project = Project.open("/path/to/board")
-schematic = project.schematic()          # every sheet tree, loaded once
+project = Project.load("/path/to/board")  # loads every sheet file once
+schematic = project.schematic()          # every sheet tree, joined by the project
 for sheet_file in schematic.files:       # each tree depth-first, roots first
     print(sheet_file.path, sheet_file.version)
 root = schematic.root_files[0]
@@ -45,10 +45,10 @@ one = SheetFile.load("/path/to/any.kicad_sch")  # level 0, outside a project
 new = SheetFile.empty("/path/to/new.kicad_sch")  # no file needed
 ```
 
-`Project.schematic()` loads every sheet file reachable from the root sheet files.
+`Project.load` loads every sheet file reachable from the root sheet files, and `Project.begin` joins them into the `Schematic` ([projects.md](projects.md#load-a-project)). `Project.schematic()` reads no file.
 A file that several sheet symbols use loads once, as one `SheetFile`.
 Each `Sheetfile` resolves relative to its parent sheet's directory.
-A missing sheet file raises `InvalidSchematicError`. A cycle or a `${...}` Sheetfile raises `UnsupportedSchematicOperationError`.
+A missing sheet file raises `InvalidSchematicError` (KiCad shows a missing child as an empty sheet; the package refuses). A cycle or a `${...}` Sheetfile raises `UnsupportedSchematicOperationError`.
 Repeated access returns the same objects. Retained handles observe pending edits.
 `SheetFile.load(path)` reads one file into a new, independent model on every call. Two loads of one file are two models; a project-held sheet file is not shared with a sheet file that a client loads itself.
 `SheetFile.empty(path)` makes a sheet-file model with what KiCad writes for a new schematic: the write format `20260306`, a new root UUID, A4 paper, no items, and one sheet instance with page 1. It reads and writes nothing. `save()` creates the file; until then, `changed_on_disk()` is true only when a file appears at the path. The empty model is not part of any project.
@@ -214,7 +214,7 @@ Revert reads the disk, so it can fail: a missing file or a fingerprint mismatch 
 ## No close
 
 A `SheetFile` has no `close()`, `discard()`, or `with` support ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D6). To keep edits, call `save()`. To drop them, drop the model or call `revert()`.
-Until `Project.load` replaces `Project.open` (#93), a project-held sheet file follows its project: after `project.close()` or `project.discard()` its operations raise `ProjectLifecycleError` ([projects.md](projects.md#close-discard-and-with)).
+A project has no close either ([projects.md](projects.md#no-close)). A sheet file that a project joined is a level-0 model and works on its own.
 
 ## Title block
 
@@ -296,14 +296,15 @@ The report preserves generation date, KiCad version, coordinate units, included 
 
 ### Library context and failure behavior
 
-ERC stages native local symbol and footprint tables from the original project/config context.
+ERC stages native local symbol and footprint tables from the model (owner, #93): the project's table models, with pending rows, and, after `root.add(project)`, the root's global tables and path variables ([kicad.md](kicad.md#add-a-project)). ERC reads no configuration file itself.
+A project with no root stages only its own rows; KiCad resolves any other nickname from its own configuration, and `ErcSnapshot.config_home` is `None`. In a root, `config_home` is the root's config directory.
 It follows project-over-global and source-order precedence.
 Repeated nested-table includes apply again in order. Active recursion cycles fail explicitly.
 The snapshot represents effective registrations, not parity with native repeated-loader cache diagnostics.
-It expands variables from the explicitly selected project's captured settings, not a discovered sibling project.
+It expands variables from the model: the project's `text_variables` and `KIPRJMOD`, and in a root also the root's settings variables and environment. It never reads a discovered sibling project.
 Both relative table includes and leaf URIs use the original project directory as their common logical native working directory.
 The backend receives that CWD explicitly. The package does not change the caller's working directory.
-The level-1 root (`KiCad`, [kicad.md](kicad.md)) uses the same URI resolution and ordered repeated-include rules ([#52](https://github.com/plocher/kicad-primitives/issues/52)). Its base for relative URIs is given to `KiCad.begin`; `KiCad.load` captures the process CWD. The ERC snapshot uses the same level-1 table set and path-variable merge, in a strict mode: a missing or cyclic nested table, an unresolved or remote URI, or a non-native library raises `ErcContextError`.
+The level-1 root (`KiCad`, [kicad.md](kicad.md)) uses the same URI resolution and ordered repeated-include rules ([#52](https://github.com/plocher/kicad-primitives/issues/52)). Its base for relative URIs is given to `KiCad.begin`; `KiCad.load` captures the process CWD. The ERC snapshot walks the project's own level-1 table set, in a strict mode: a missing or cyclic nested table, an unresolved or remote URI, or a non-native library raises `ErcContextError`.
 Only library URI atoms change to absolute original-context `.kicad_sym` or `.pretty` paths.
 Whole winning leaf rows retain disabled/hidden flags, options, descriptions, and opaque metadata.
 Missing winning libraries remain registered. The package does not remove them or fall back to a global library.
@@ -377,7 +378,6 @@ A nonzero exit, no SVG output, or an omitted proved sheet raises `SchematicSvgEr
 - `UnsupportedSchematicOperationError`: unsupported format, identity, edit, hierarchy, or staging case; stale handles.
 - `SchematicConflictError`: on `revert()` or a project save-as, the disk file is not the file that was read, or it is missing. `save()` does not raise it.
 - `SchematicSaveError`: `Schematic.save()` did not write every sheet file, or `validate()` did not pass every changed sheet file; see `results`.
-- `ProjectLifecycleError`: the owning project exited (until #93).
 - Library lookup errors propagate from `update_from_library`.
 - `ErcAcquisitionError`, `ErcContextError`, `SchematicSvgError`: ERC or SVG acquisition failed.
 - `KicadCliNotFoundError` and ordinary filesystem errors propagate.
@@ -386,7 +386,7 @@ A nonzero exit, no SVG output, or an omitted proved sheet raises `SchematicSvgEr
 
 Donor gates from jBOM schematic/title-block tests and Subdivision placement fields: `tests/functional/test_schematic_placed_symbols.py`.
 Geometry: `test_schematic_geometry.py`. Edits: `test_schematic_editing.py` and `test_schematic_attribute_deletion.py` (jBOM alias normalization as client code).
-Level-0 model: `test_sheet_file_lifecycle.py` and `test_model_load.py`. Layer-1 save and failure reporting: `test_schematic_persistence.py`. Revert and `on_close`: `test_project_lifecycle.py`.
+Level-0 model: `test_sheet_file_lifecycle.py` and `test_model_load.py`. Layer-1 save and failure reporting: `test_schematic_persistence.py`. Revert: `test_project_lifecycle.py`.
 Library updates: `test_schematic_restore.py`. ERC: `test_schematic_erc.py`. SVG: `test_schematic_svg_export.py`.
 Fixture provenance is in `tests/fixtures/schematics/*/PROVENANCE.txt`. These tests need no KiCad installation.
 

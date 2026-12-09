@@ -15,10 +15,9 @@ This module does not open symbol or footprint content, edit `design_block_lib_ta
 ## Surface (ADR 0006 A)
 
 - **Supported:** `LibraryTable.load(path)` and `LibraryTable.empty(path, library_type)`; `add_entry`, `rename`, `set_uri`, and `delete` on rows; `validate()`, `changed_on_disk()`, bare `save()`, and `save_as()`; `uri_to_path`, `path_to_uri`, and `find_libraries`.
-- **Level 1 (on the root, [kicad.md](kicad.md)):** `root.scope_of(table)`; nested tables in include order (`root.symbol_tables`, `root.footprint_tables`); resolved paths (`coll.entries`, `coll.entry(nickname)`); registration (`coll.add(library, nickname=None, *, table)`).
+- **Level 1 (on the root, [kicad.md](kicad.md), and on a project, [projects.md](projects.md#libraries-through-the-project)):** `root.scope_of(table)`; nested tables in include order (`root.symbol_tables`, `project.symbol_tables`, and the footprint pairs); resolved paths (`coll.entries`, `coll.entry(nickname)`); registration (`coll.add(library, nickname=None, *, table)`); project tables over global tables after `root.add(project)`.
 - **Defined, explicit failure:** ambiguous direct nicknames on an editing target; duplicate add or rename targets; links, multiply linked files, and files with no write permission bits on save.
 - **Removed (#92):** `LibraryTables` (`open`, `libraries`, `resolve`, `table`, `table_path`, `portable_uri`, `is_modified`, `config_home`); `LibraryTable.scope` and `LibraryTable.add`; `TableEntry.resolved_path` and `TableEntry.included_table` (owner, 2026-12-08: level 0 carries no membership). Use the root ([kicad.md](kicad.md)) and the functions here.
-- **Interim gap until #93:** project tables do not join a root yet, so there is no public project-over-global resolution. Resolve a project table with `LibraryTable.load` and `uri_to_path`.
 - **Stored, not interpreted:** remote and plugin library types keep their rows, but resolution treats `uri` as a filesystem path.
 - **Deferred past 1.0:** `design_block_lib_table` as a product API; remote and plugin resolution; multi-file table transactions.
 
@@ -167,7 +166,7 @@ Global and project tables can have the same basename. There is no combined save-
 
 Donor gates from EagleLib2KiCad environment tests plus nested-table cases live in
 `tests/functional/test_library_tables.py`; project-shadow cases are unit gates in
-`tests/unit/test_table_set.py` until #93. `LibraryTable.load` gates are in `tests/functional/test_model_load.py`; `LibraryTable.empty` gates are in `tests/functional/test_level0_files.py`. Discovery, `path_to_uri`, `uri_to_path`, and registration gates
+`tests/unit/test_table_set.py`, and functional gates through `root.add(project)` are in `tests/functional/test_project_model.py`. `LibraryTable.load` gates are in `tests/functional/test_model_load.py`; `LibraryTable.empty` gates are in `tests/functional/test_level0_files.py`. Discovery, `path_to_uri`, `uri_to_path`, and registration gates
 are in `tests/functional/test_library_discovery.py`.
 
 ```bash
