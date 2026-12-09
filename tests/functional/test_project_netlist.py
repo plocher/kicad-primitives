@@ -14,13 +14,9 @@ from kicad_primitives.netlist import (
     NetlistParseError,
     connectivity_sets,
 )
-from kicad_primitives.projects import (
-    Project,
-    ProjectLifecycleError,
-    ProjectSnapshot,
-)
+from kicad_primitives.projects import Project, ProjectSnapshot
 from kicad_primitives.schematics import (
-    InvalidSchematicError,
+    SchematicConflictError,
     UnsupportedSchematicOperationError,
 )
 from tests.functional.test_schematic_editing import SOURCE
@@ -75,7 +71,7 @@ class ProjectNetlistTests(unittest.TestCase):
         self.cli = Path(self.temp.name) / "fake-cli"
         self.cli.write_text(FAKE_CLI, encoding="utf-8")
         self.cli.chmod(0o755)
-        self.project = Project.open(self.directory)
+        self.project = Project.load(self.directory)
 
     def test_netlist_reflects_pending_hierarchy_without_saving(self) -> None:
         root, child = self.project.schematic().files
@@ -140,7 +136,7 @@ class ProjectNetlistTests(unittest.TestCase):
         (self.directory / "~board.kicad_pro.lck").touch()
         self.path.chmod(0o444)
         self.addCleanup(self.path.chmod, 0o644)
-        project = Project.open(self.directory)
+        project = Project.load(self.directory)
         project.schematic().files[0].symbol("R1").set_attribute("Value", "22K")
         self.assertEqual(
             project.netlist(kicad_cli=self.cli).component("R1").value, "22K"
@@ -165,22 +161,21 @@ class ProjectNetlistTests(unittest.TestCase):
             self.project.netlist(kicad_cli=self.cli)
         self.assertTrue(self.project.is_modified)
 
-    def test_unsupported_context_and_closed_project_fail_explicitly(self) -> None:
+    def test_unsupported_context_and_missing_sheet_fail_explicitly(self) -> None:
         other = self.directory.parent / "other"
         other.mkdir()
         (other / "board.kicad_sch").write_bytes(self.path.read_bytes())
+        (other / "sub").mkdir()
+        (other / "sub/child.kicad_sch").write_bytes(self.child.read_bytes())
         (other / "other.kicad_pro").write_text(
             '{"schematic": {"top_level_sheets": [{"filename": "board.kicad_sch"}]}}',
             encoding="utf-8",
         )
-        mismatched = Project.open(other)
+        mismatched = Project.load(other)
         with self.assertRaises(UnsupportedSchematicOperationError):
             mismatched.netlist(kicad_cli=self.cli)
         self.child.unlink()
-        with self.assertRaises(InvalidSchematicError):
-            self.project.netlist(kicad_cli=self.cli)
-        self.project.discard()
-        with self.assertRaises(ProjectLifecycleError):
+        with self.assertRaises(SchematicConflictError):
             self.project.netlist(kicad_cli=self.cli)
 
 

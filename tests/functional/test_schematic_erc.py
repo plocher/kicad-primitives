@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from kicad_primitives.kicad import KiCad
 from kicad_primitives.projects import Project, ProjectSnapshot
 from kicad_primitives.schematics import (
     ErcAcquisitionError,
@@ -65,18 +66,12 @@ REPORT = {
 }
 
 
-# ERC asks the same kicad-cli for its version to find the config directory.
-VERSION_ANSWER = (
-    "if sys.argv[1:] == ['--version']:\n    print('10.0.1')\n    sys.exit(0)\n"
-)
-
-
 class ProjectErcTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name).resolve()
-        # KiCad's rule: KICAD_CONFIG_HOME plus the version that kicad-cli reports.
+        # The root's config directory; ERC uses the model's tables (owner, #93).
         self.config = self.directory / "config" / "10.0"
         self.config.mkdir(parents=True)
         self.environment = patch.dict(
@@ -106,8 +101,16 @@ class ProjectErcTests(unittest.TestCase):
                 f'(generator eeschema) (uuid "{CHILD_UUID}")'.encode(),
             ).replace(b"R1", b"R2")
         )
-        self.project = Project.open(self.pro)
+        self.project = self.load()
         self.cli = self.directory / "fake-cli"
+
+    def load(self) -> Project:
+        """Load the project into a new root built from the test config directory.
+
+        The tables load with the models, so a test that writes tables loads
+        again afterwards.
+        """
+        return KiCad.load(self.config).load_project(self.pro)
 
     def verifier(
         self,
@@ -119,7 +122,6 @@ class ProjectErcTests(unittest.TestCase):
     ) -> Path:
         self.cli.write_text(
             "#!/usr/bin/env python3\nimport json,pathlib,sys\n"
-            + VERSION_ANSWER
             + "assert sys.argv[1:3] == ['sch','erc']\n"
             "assert '--refill-zones' not in sys.argv and '--exit-code-violations' not in sys.argv\n"
             "assert sys.argv[sys.argv.index('--units')+1] == 'mm'\n"
@@ -225,6 +227,7 @@ class ProjectErcTests(unittest.TestCase):
             + ' (lib (name "Missing") (type "KiCad") (uri "${KIPRJMOD}/not-present.kicad_sym")))',
             encoding="utf-8",
         )
+        self.project = self.load()
         # An unrelated preferred-name project must not replace the selected captured context.
         (self.directory / f"{self.directory.name}.kicad_pro").write_text(
             '{"text_variables":{"SELECTED":"wrong-profile"}}', encoding="utf-8"
@@ -257,7 +260,7 @@ class ProjectErcTests(unittest.TestCase):
         (self.config / "kicad_common.json").write_text(
             '{"environment": {"vars": null}}', encoding="utf-8"
         )
-        report = self.project.erc(kicad_cli=self.verifier())
+        report = self.load().erc(kicad_cli=self.verifier())
         self.assertEqual(report.snapshot.config_home, self.config)
 
     def test_indeterminate_or_unsupported_table_context_fails_before_cli(self) -> None:
@@ -274,9 +277,10 @@ class ProjectErcTests(unittest.TestCase):
         ):
             with self.subTest(row=row):
                 table.write_text(f"(sym_lib_table {row})", encoding="utf-8")
+                project = self.load()
                 with self.assertRaises(ErcContextError):
-                    # A stand-in answers --version; ERC must fail before "sch erc".
-                    self.project.erc(kicad_cli=fake_kicad_cli(self.directory))
+                    # ERC must fail before it runs the stand-in.
+                    project.erc(kicad_cli=fake_kicad_cli(self.directory))
 
     def test_nonzero_status_never_becomes_findings_even_with_valid_report(self) -> None:
         for status in (1, 2, 5, 139):
@@ -290,7 +294,6 @@ class ProjectErcTests(unittest.TestCase):
             self.project.erc(kicad_cli=self.verifier(missing=True))
         self.cli.write_text(
             "#!/usr/bin/env python3\nimport pathlib,sys\n"
-            + VERSION_ANSWER
             + "pathlib.Path(sys.argv[sys.argv.index('--output')+1]).write_text('{bad json')\n",
             encoding="utf-8",
         )
@@ -386,6 +389,7 @@ class ProjectErcTests(unittest.TestCase):
         table = self.directory / "fp-lib-table"
         original = f"(fp_lib_table {row} {missing})".encode()
         table.write_bytes(original)
+        self.project = self.load()
         expected = row.replace("${KIPRJMOD}", str(self.directory))
         expected_missing = missing.replace("${KIPRJMOD}", str(self.directory))
         assertions = (
@@ -415,6 +419,7 @@ class ProjectErcTests(unittest.TestCase):
             ' (lib (name "Again") (type "Table") (uri "nested/table")))',
             encoding="utf-8",
         )
+        self.project = self.load()
         assertions = (
             "table = (pathlib.Path(sys.argv[-1]).parent/'sym-lib-table').read_text()\n"
             f"assert {str(self.directory / 'local.kicad_sym')!r} in table\n"
@@ -441,6 +446,7 @@ class ProjectErcTests(unittest.TestCase):
             f'(sym_lib_table (lib (name "First") (type "Table") (uri "{nested}")))',
             encoding="utf-8",
         )
+        self.project = self.load()
         assertions = (
             f"assert pathlib.Path.cwd() == pathlib.Path({str(self.directory)!r})\n"
             "table = (pathlib.Path(sys.argv[-1]).parent/'sym-lib-table').read_text()\n"
@@ -459,10 +465,47 @@ class ProjectErcTests(unittest.TestCase):
         )
         self.cli.write_text(
             "#!/usr/bin/env python3\nimport pathlib,sys\n"
-            + VERSION_ANSWER
             + f"pathlib.Path(sys.argv[sys.argv.index('--output')+1]).write_text({raw!r})\n",
             encoding="utf-8",
         )
         self.cli.chmod(0o755)
         with self.assertRaises(ErcAcquisitionError):
             self.project.erc(kicad_cli=self.cli)
+
+    def test_a_project_with_no_root_checks_its_own_pending_tables_only(
+        self,
+    ) -> None:
+        # ADR 0010 D4: a project that is not added cannot use what the root
+        # holds. ERC stages only the project's rows, including pending ones;
+        # KiCad resolves other nicknames from its own configuration.
+        (self.config / "sym-lib-table").write_text(
+            '(sym_lib_table (lib (name "Global") (type "KiCad")'
+            ' (uri "/global/global.kicad_sym")))',
+            encoding="utf-8",
+        )
+        (self.directory / "sym-lib-table").write_text(
+            '(sym_lib_table (lib (name "Local") (type "KiCad")'
+            ' (uri "${KIPRJMOD}/local.kicad_sym")))',
+            encoding="utf-8",
+        )
+        alone = Project.load(self.pro)
+        alone.symbol_table.add_entry("Pending", "${KIPRJMOD}/pending.kicad_sym")
+        assertions = (
+            "table = (pathlib.Path(sys.argv[-1]).parent/'sym-lib-table').read_text()\n"
+            f"assert {str(self.directory / 'local.kicad_sym')!r} in table\n"
+            f"assert {str(self.directory / 'pending.kicad_sym')!r} in table\n"
+            "assert 'Global' not in table\n"
+        )
+        report = alone.erc(kicad_cli=self.verifier(stage_assertions=assertions))
+        self.assertIsNone(report.snapshot.config_home)
+        self.assertNotIn(b"Pending", (self.directory / "sym-lib-table").read_bytes())
+        # The same project in a root also stages the global rows.
+        rooted = self.load()
+        self.assertEqual(
+            rooted.erc(kicad_cli=self.verifier()).snapshot.config_home, self.config
+        )
+        self.assertIn("Global", rooted.symbol_libraries.nicknames)
+
+
+if __name__ == "__main__":
+    unittest.main()

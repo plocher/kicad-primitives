@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from kicad_primitives.projects import Project, ProjectLifecycleError
+from kicad_primitives.projects import Project
 from kicad_primitives.schematics import (
     InvalidSchematicError,
     SchematicConflictError,
@@ -136,7 +136,7 @@ class ProjectOwnedSheetFileTests(unittest.TestCase):
         self.child.write_bytes(SOURCE.replace(b"R1", b"R2"))
 
     def test_owned_sheet_file_save_writes_only_itself(self) -> None:
-        project = Project.open(self.directory)
+        project = Project.load(self.directory)
         root, child = project.schematic().files
         root_before = root.to_bytes()
         root.symbol("R1").set_attribute("Value", "22K")
@@ -147,14 +147,16 @@ class ProjectOwnedSheetFileTests(unittest.TestCase):
         self.assertTrue(root.is_modified)
         self.assertFalse(child.is_modified)
 
-    def test_owned_sheet_file_follows_its_project_until_project_load(self) -> None:
-        # Project.close/discard stay until #93; a held sheet file has no close.
-        project = Project.open(self.directory)
+    def test_owned_sheet_file_has_no_project_lifecycle(self) -> None:
+        # A project has no close (ADR 0010 D6), so a sheet file that it
+        # joined works on its own after the project is dropped.
+        project = Project.load(self.directory)
         root = project.schematic().files[0]
         self.assertFalse(hasattr(root, "close"))
-        project.discard()
-        with self.assertRaises(ProjectLifecycleError):
-            root.to_bytes()
+        del project
+        root.symbol("R1").set_attribute("Value", "22K")
+        root.save()
+        self.assertIn(b'"22K"', self.root.read_bytes())
 
 
 if __name__ == "__main__":

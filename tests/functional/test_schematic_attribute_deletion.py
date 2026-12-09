@@ -67,7 +67,7 @@ class AttributeDeletionTests(unittest.TestCase):
 
     def open(self, source: bytes = SOURCE) -> tuple[Project, PlacedSymbol]:
         self.path.write_bytes(source)
-        project = Project.open(self.directory)
+        project = Project.load(self.directory)
         return project, project.schematic().files[0].symbol("R1")
 
     def test_delete_removes_node_and_separator_only_without_writing(self) -> None:

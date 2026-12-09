@@ -28,6 +28,11 @@ from .schematics import (
     SchematicConflictError,
     _sheet_file_from_document,
 )
+from .tables import LibraryTable
+
+# The mode of a new file that has no source on disk (a table model of an
+# absent file), as LibraryTable.save gives one.
+_NEW_FILE_MODE = 0o600
 
 
 def _current(
@@ -36,7 +41,6 @@ def _current(
     directories: tuple[_project_assets._Directory, ...],
 ) -> None:
     """Check that every captured source is still the file that was read."""
-    project._check_open()
     _project_files.check(project.directory, inputs)
     _project_assets.check(directories)
     if _companion(project.directory, project.base_name, ".kicad_pcb") != (
@@ -87,13 +91,14 @@ def _project_metadata(
     )
     if top:
         row = top[0]
-        if not isinstance(row, dict) or project.schematic_file is None:
+        if not isinstance(row, dict):
             raise InvalidProjectError("Unprovable top-level schematic metadata")
         filename = row.get("filename")
         if (
             not isinstance(filename, str)
             or Path(filename).is_absolute()
-            or (project.directory / filename).resolve() != project.schematic_file
+            or (project.directory / filename).resolve()
+            != project.schematic_file.resolve()
         ):
             raise InvalidProjectError(
                 "Top-level metadata does not select the owned root"
@@ -143,7 +148,6 @@ def save_as(
     name: str,
 ) -> None:
     """Write one new bounded layout, then rebind; originals stay untouched."""
-    project._check_open()
     if not isinstance(name, str):
         raise TypeError("new_project_name must be a filename stem")
     if (
@@ -168,10 +172,7 @@ def save_as(
         raise InvalidProjectError(
             "Schematic relocation requires native format 20260306"
         )
-    if (
-        project.schematic_file is not None
-        and project.schematic_file.stem != project.base_name
-    ):
+    if project.schematic_file.stem != project.base_name:
         raise InvalidProjectError(
             "Relocation requires matching source root/project basenames"
         )
@@ -194,10 +195,8 @@ def save_as(
         )
         for document in documents
     }
-    root_uuid, owned_paths = (
-        _project_identity.ownership(documents, project.schematic_file)
-        if project.schematic_file is not None
-        else (None, {})
+    root_uuid, owned_paths = _project_identity.ownership(
+        documents, project.schematic_file
     )
     outputs = {
         targets[document.path]: _project_identity.schematic(
@@ -267,11 +266,25 @@ def save_as(
             installed[target] = _symbol_persist.save_new_source(
                 target,
                 outputs[target],
-                mode=stat.S_IMODE(captured[source].info.st_mode),
+                mode=(
+                    stat.S_IMODE(captured[source].info.st_mode)
+                    if source in captured
+                    else _NEW_FILE_MODE
+                ),
                 unsupported_error=InvalidProjectError,
             )
         _destination_outputs(outputs, installed)
-        Project.open(destination / f"{name}.kicad_pro").schematic()
+        Project.load(destination / f"{name}.kicad_pro")  # the copy loads
+        # KiCad's Save As opens the copy: the project tables become models of
+        # the copied files (an empty model where none was written).
+        new_tables = []
+        for model in (project.symbol_table, project.footprint_table):
+            target = destination / model.path.name
+            new_tables.append(
+                LibraryTable.load(target)
+                if target.exists()
+                else LibraryTable.empty(target, model.library_type)
+            )
         old_pcb = project.pcb_file
         for document in documents:
             source = document.path
@@ -285,19 +298,12 @@ def save_as(
                     object.__setattr__(old, field, getattr(new, field))
         project._directory = destination
         project._file = new_file
-        project._schematic_file = (
-            destination / f"{name}.kicad_sch" if documents else None
-        )
-        project._root_files = (
-            () if project._schematic_file is None else (project._schematic_file,)
-        )
+        project._schematic_file = destination / f"{name}.kicad_sch"
+        project._root_files = (project._schematic_file,)
         project._pcb_file = None if old_pcb is None else targets[old_pcb]
         project._pcb_baseline = None if old_pcb is None else outputs[targets[old_pcb]]
-        if project._schematic is not None:
-            project._schematic._rebind(
-                () if project._schematic_file is None else (project._schematic_file,),
-                documents,
-            )
+        project._schematic._rebind(project._root_files, documents)
+        project._rebind_tables(*new_tables)
     except Exception as exc:
         exc.add_note(
             f"Incomplete save-as destination retained at {destination}; no recursive cleanup was attempted"

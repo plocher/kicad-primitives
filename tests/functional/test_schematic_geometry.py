@@ -29,11 +29,12 @@ class GeometryCase(unittest.TestCase):
     def project(self, body: str, name: str = "board") -> Project:
         self.write(f"{name}.kicad_pro", json.dumps({"meta": {"version": 1}}))
         self.write(f"{name}.kicad_sch", body)
-        return Project.open(self.root)
+        return Project.load(self.root)
 
 
 class StructureTests(GeometryCase):
     def test_wires_junctions_labels_no_connects_and_sheets(self) -> None:
+        self.write("child.kicad_sch", "(kicad_sch (version 20250114))")
         project = self.project(
             """(kicad_sch (version 20250114)
   (title_block (title "G"))
@@ -51,7 +52,6 @@ class StructureTests(GeometryCase):
     (property "Reference" "R1") (property "Value" "1k"))
 )"""
         )
-        self.write("child.kicad_sch", "(kicad_sch (version 20250114))")
         sch = project.schematic().files[0]
 
         self.assertEqual(len(sch.wires), 1)
@@ -130,7 +130,7 @@ class StructureTests(GeometryCase):
   (wire (pts (xy 1 1) (xy 2 2)) (uuid w))
 )""",
         )
-        project = Project.open(self.root)
+        project = Project.load(self.root)
         root = project.schematic().files[0]
         self.assertEqual(root.sheet_symbols[0].filename, "blocks/child.kicad_sch")
         child = project.schematic().file(self.root / "blocks/child.kicad_sch")

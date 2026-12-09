@@ -41,7 +41,7 @@ def capture_pending(project: Project, *, operation: str) -> PendingHierarchy:
     staged ``.kicad_pro`` by that name.
     """
     root = project.schematic_file
-    if root is None or root.stem != project.project_file.stem:
+    if root.stem != project.project_file.stem:
         raise UnsupportedSchematicOperationError(
             f"{operation} requires matching project and root schematic basenames"
         )

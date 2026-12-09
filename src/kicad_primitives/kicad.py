@@ -4,6 +4,7 @@
   :mod:`kicad_primitives.settings` by KiCad's rules.
 - :class:`KiCad` is the root model. :meth:`KiCad.begin` joins loaded parts
   and loads no files; :meth:`KiCad.load` is the convenience built on it.
+  :meth:`KiCad.add` joins one :class:`~kicad_primitives.projects.Project`.
 - :class:`SymbolLibraries` and :class:`FootprintLibraries` reach libraries
   through the model: by nickname on first use, or by path.
 - :class:`LoadedFootprintLibrary` is a footprint library inside the model:
@@ -15,11 +16,11 @@ from __future__ import annotations
 import os
 import re
 import weakref
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from os import PathLike
 from pathlib import Path
 from types import MappingProxyType
-from typing import Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, TypeVar
 
 from .footprints import Footprint, FootprintLibrary
 from .settings import (
@@ -45,6 +46,9 @@ from .tables import (
     path_to_uri,
     uri_to_path,
 )
+
+if TYPE_CHECKING:
+    from .projects import Project
 
 __all__ = [
     "FootprintLibraries",
@@ -131,7 +135,11 @@ def config_dir(
 _JOINED: weakref.WeakKeyDictionary[LibraryTable, _TableSet] = (
     weakref.WeakKeyDictionary()
 )
-"""Which root's table set each joined table belongs to (level-1 record)."""
+"""Which table set each joined table belongs to (level-1 record).
+
+The one record of membership: a level-0 table and a project carry none. A
+project finds its current table set through its own symbol table.
+"""
 
 
 class _TableSet:
@@ -143,20 +151,58 @@ class _TableSet:
     Project scope shadows global scope, and the last expanded leaf of a
     nickname wins inside a scope. Relative includes and leaves use one base
     directory, never the table's own directory (#52).
+
+    A root's set (*root* true) starts with the global tables; a project's
+    own set has only the project layer. :meth:`absorb` moves a project's set
+    into a root's set, as KiCad's library manager holds one project's
+    tables over the global ones. The set also holds the library models
+    reached through it, one per path, so every collection over one set
+    returns the same object for one file.
     """
 
     def __init__(
         self,
         *,
-        path_variables: Mapping[str, str],
+        settings_variables: Mapping[str, str],
+        config_home: Path | None,
+        environment: Mapping[str, str],
         base_directory: Path,
-        project_directory: Path | None = None,
+        root: bool,
     ) -> None:
-        self._path_variables = dict(path_variables)
-        self._base_directory = base_directory
-        self._project_directory = project_directory
+        self._settings_variables = dict(settings_variables)
+        self._config_home = config_home
+        self._environment = dict(environment)
+        self._default_base = base_directory
+        self._root = root
+        self._project_directory: Path | None = None
+        self._project_variables: dict[str, str] = {}
+        self._path_variables: dict[str, str] = {}
         self._scopes_of: dict[LibraryTable, LibraryScope] = {}
         self._primary: dict[tuple[LibraryType, LibraryScope], LibraryTable] = {}
+        self.symbol_cache: dict[Path, SymbolLibrary] = {}
+        self.footprint_cache: dict[Path, LoadedFootprintLibrary] = {}
+        self._refresh()
+
+    def _refresh(self) -> None:
+        environment = self._environment
+        if self._project_directory is not None:
+            # KiCad sets KIPRJMOD to the active project's directory.
+            environment = {k: v for k, v in environment.items() if k != "KIPRJMOD"}
+        self._path_variables = _merge_path_variables(
+            settings_variables=self._settings_variables,
+            config_home=self._config_home,
+            environment=environment,
+            project_variables=self._project_variables,
+            project_directory=self._project_directory,
+        )
+
+    @property
+    def is_root(self) -> bool:
+        return self._root
+
+    @property
+    def config_home(self) -> Path | None:
+        return self._config_home
 
     @property
     def path_variables(self) -> Mapping[str, str]:
@@ -164,19 +210,30 @@ class _TableSet:
 
     @property
     def base_directory(self) -> Path:
-        return self._base_directory
+        """The project directory when a project is bound, else the given base."""
+        if self._project_directory is not None:
+            return self._project_directory
+        return self._default_base
 
     @property
     def project_directory(self) -> Path | None:
         return self._project_directory
 
+    @property
+    def project_variables(self) -> Mapping[str, str]:
+        return MappingProxyType(self._project_variables)
+
     def scope_of(self, table: LibraryTable) -> LibraryScope | None:
         return self._scopes_of.get(table)
+
+    def members(self) -> dict[LibraryTable, LibraryScope]:
+        """Every joined table (primaries and loaded nested files) and its scope."""
+        return dict(self._scopes_of)
 
     def _attach(self, table: LibraryTable, scope: LibraryScope) -> None:
         owner = _JOINED.get(table)
         if owner is not None and owner is not self:
-            raise ValueError(f"Table is already joined to a root: {table.path}")
+            raise ValueError(f"Table is already joined to a model: {table.path}")
         _JOINED[table] = self
         self._scopes_of[table] = scope
 
@@ -187,12 +244,82 @@ class _TableSet:
         if scope not in ("global", "project"):
             raise ValueError(f"Unsupported scope: {scope!r}")
         if table in self._scopes_of or table in _JOINED:
-            raise ValueError(f"Table is already joined to a root: {table.path}")
+            raise ValueError(f"Table is already joined to a model: {table.path}")
         key = (table.library_type, scope)
         if key in self._primary:
             raise ValueError(f"A {scope} {table.library_type} table is already joined")
         self._attach(table, scope)
         self._primary[key] = table
+
+    def bind_project(
+        self,
+        symbol_table: LibraryTable,
+        footprint_table: LibraryTable,
+        *,
+        directory: Path,
+        text_variables: Mapping[str, str],
+    ) -> None:
+        """Make these tables, directory, and variables the project layer.
+
+        A project layer already here leaves first, with its nested tables;
+        the library models stay. Used to begin a project's own set and to
+        rebind after a project save-as.
+        """
+        for table in (symbol_table, footprint_table):
+            owner = _JOINED.get(table)
+            if table in _JOINED and owner is not self:
+                raise ValueError(f"Table is already joined to a model: {table.path}")
+            if owner is self and self._scopes_of.get(table) != "project":
+                raise ValueError(f"Table is already joined to a model: {table.path}")
+        for table, scope in list(self._scopes_of.items()):
+            if scope == "project":
+                del self._scopes_of[table]
+                if _JOINED.get(table) is self:
+                    del _JOINED[table]
+        for kind in _TABLE_FILES:
+            self._primary.pop((kind, "project"), None)
+        self.join(symbol_table, "project")
+        self.join(footprint_table, "project")
+        self._project_directory = directory
+        self._project_variables = dict(text_variables)
+        self._refresh()
+
+    def absorb(self, other: _TableSet) -> None:
+        """Take the project layer and the library models of a project's own set.
+
+        Checks first and changes nothing on refusal: a table or library that
+        both sets reached as two objects for one file is refused, because a
+        part reached twice inside one model is one object.
+
+        Raises:
+            ValueError: this set already has a project layer, *other* is a
+                root's set, or the two sets disagree on one file.
+        """
+        if not self._root or other.is_root:
+            raise ValueError("Only a root's set absorbs a project's own set")
+        if self._project_directory is not None:
+            raise ValueError("This root already holds a project")
+        moved = other.members()
+        for table in moved:
+            known = self.known(table.path, table.library_type)
+            if known is not None and known is not table:
+                raise ValueError(f"Two models of one table file: {table.path}")
+        for path, library in other.symbol_cache.items():
+            if self.symbol_cache.get(path, library) is not library:
+                raise ValueError(f"Two models of one library: {path}")
+        for path, footprints in other.footprint_cache.items():
+            if self.footprint_cache.get(path, footprints) is not footprints:
+                raise ValueError(f"Two models of one library: {path}")
+        for table, scope in moved.items():
+            _JOINED[table] = self
+            self._scopes_of[table] = scope
+        for kind in _TABLE_FILES:
+            self._primary[(kind, "project")] = other.primary(kind, "project")
+        self.symbol_cache.update(other.symbol_cache)
+        self.footprint_cache.update(other.footprint_cache)
+        self._project_directory = other.project_directory
+        self._project_variables = dict(other.project_variables)
+        self._refresh()
 
     def primary(self, library_type: LibraryType, scope: LibraryScope) -> LibraryTable:
         return self._primary[(library_type, scope)]
@@ -201,7 +328,8 @@ class _TableSet:
         order: tuple[LibraryScope, ...] = ("global", "project")
         return tuple(s for s in order if (library_type, s) in self._primary)
 
-    def _known(self, path: Path, library_type: LibraryType) -> LibraryTable | None:
+    def known(self, path: Path, library_type: LibraryType) -> LibraryTable | None:
+        """The joined table of this type at *path*, else ``None``; loads nothing."""
         key = path.resolve()
         for table in self._scopes_of:
             if table.library_type == library_type and table.path.resolve() == key:
@@ -210,9 +338,9 @@ class _TableSet:
 
     def _nested(self, table: LibraryTable, uri: str) -> LibraryTable | None:
         path = uri_to_path(
-            uri, self._path_variables, base_directory=self._base_directory
+            uri, self._path_variables, base_directory=self.base_directory
         )
-        known = self._known(path, table.library_type)
+        known = self.known(path, table.library_type)
         if known is not None:
             return known
         if not path.is_file():
@@ -286,7 +414,7 @@ class _TableSet:
                         resolved_path=uri_to_path(
                             row.uri,
                             self._path_variables,
-                            base_directory=self._base_directory,
+                            base_directory=self.base_directory,
                         ),
                         table_path=key,
                     )
@@ -313,7 +441,7 @@ class _TableSet:
 def _merge_path_variables(
     *,
     settings_variables: Mapping[str, str],
-    config_home: Path,
+    config_home: Path | None,
     environment: Mapping[str, str],
     project_variables: Mapping[str, str] | None = None,
     project_directory: Path | None = None,
@@ -323,7 +451,8 @@ def _merge_path_variables(
     Order (later wins on the same key):
     1. ``kicad_common.json`` ``environment.vars``
     2. project ``text_variables``
-    3. synthetic ``KIPRJMOD`` / ``KICAD_CONFIG_HOME``
+    3. synthetic ``KIPRJMOD`` / ``KICAD_CONFIG_HOME`` (none without a
+       *config_home*: a project that is not in a root)
     4. versioned directory aliases derived from model-dir roots
     5. *environment* keys starting with ``KICAD`` plus ``KIPRJMOD``
     6. aliases again so environment roots still fill companion dirs
@@ -334,8 +463,10 @@ def _merge_path_variables(
         variables["KIPRJMOD"] = str(project_directory)
     else:
         variables.setdefault("KIPRJMOD", "")
-    variables.setdefault("KICAD_CONFIG_HOME", str(config_home))
-    major_version = _config_major_version(config_home)
+    major_version = ""
+    if config_home is not None:
+        variables.setdefault("KICAD_CONFIG_HOME", str(config_home))
+        major_version = _config_major_version(config_home)
     _apply_kicad_directory_aliases(variables, major_version=major_version)
     for key, value in environment.items():
         if key.startswith("KICAD") or key == "KIPRJMOD":
@@ -406,13 +537,29 @@ L = TypeVar("L", SymbolLibrary, "LoadedFootprintLibrary")
 
 
 class _Libraries(Generic[L]):
-    """Shared behavior of the level-1 library collections."""
+    """Shared behavior of the level-1 library collections.
+
+    A collection reads its table set through *source* on every call: a
+    root's collection always has the root's set; a project's collection has
+    the project's own set until the add, then the root's. The library models
+    live in the set, so two collections over one set share them.
+    """
 
     _library_type: LibraryType
 
-    def __init__(self, tables: _TableSet) -> None:
-        self._tables = tables
-        self._by_path: dict[Path, L] = {}
+    def __init__(self, source: Callable[[], _TableSet]) -> None:
+        self._source = source
+
+    @property
+    def _tables(self) -> _TableSet:
+        return self._source()
+
+    @property
+    def _by_path(self) -> dict[Path, L]:
+        return self._cache(self._tables)
+
+    def _cache(self, tables: _TableSet) -> dict[Path, L]:
+        raise NotImplementedError  # pragma: no cover
 
     def _load_model(self, path: Path) -> L:
         raise NotImplementedError  # pragma: no cover
@@ -468,10 +615,11 @@ class _Libraries(Generic[L]):
         return self._get(Path(path).expanduser().resolve())
 
     def _get(self, key: Path) -> L:
-        library = self._by_path.get(key)
+        cache = self._by_path
+        library = cache.get(key)
         if library is None:
             library = self._load_model(key)
-            self._by_path[key] = library
+            cache[key] = library
         return library
 
     @property
@@ -489,12 +637,13 @@ class _Libraries(Generic[L]):
         *,
         table: LibraryTable,
     ) -> TableEntry:
-        """Register *library* on *table*, a table of this root, in memory.
+        """Register *library* on *table*, a table of this model, in memory.
 
         *table* is required: the target is always explicit (owner lock on
         #78; ADR 0010 D4 "on an explicit table"). It is any table of this
-        kind in this root (``root.symbol_tables`` or
-        ``root.footprint_tables``). *nickname* defaults to the
+        kind that this collection resolves through: ``root.symbol_tables``
+        or ``root.footprint_tables``, and the project's tables
+        (``project.symbol_table``, ``project.footprint_table``). *nickname* defaults to the
         library's name, as KiCad does: the ``.kicad_sym`` file stem or the
         ``.pretty`` directory name without its suffix. The URI takes the form
         that fits the table's scope (:func:`~kicad_primitives.tables.path_to_uri`):
@@ -505,24 +654,25 @@ class _Libraries(Generic[L]):
 
         Raises:
             TypeError: *library* is not a library of this kind.
-            ValueError: *table* is not a table of this kind in this root, or
-                the nickname is empty or already in the table.
+            ValueError: *table* is not a table of this kind in this model,
+                or the nickname is empty or already in the table.
         """
         location, name = self._location_and_name(library)
         target = table
-        scope = self._tables.scope_of(target)
+        tables = self._tables
+        scope = tables.scope_of(target)
         if scope is None or target.library_type != self._library_type:
             raise ValueError(
-                f"Not a {self._library_type} table of this root: {target.path}"
+                f"Not a {self._library_type} table of this model: {target.path}"
             )
         uri = path_to_uri(
             location,
-            self._tables.path_variables,
+            tables.path_variables,
             project_directory=(
-                self._tables.project_directory if scope == "project" else None
+                tables.project_directory if scope == "project" else None
             ),
         )
-        self._by_path.setdefault(location.resolve(), library)
+        self._cache(tables).setdefault(location.resolve(), library)
         return target.add_entry(name if nickname is None else nickname, uri)
 
     def nickname_of(self, library: L) -> str | None:
@@ -554,6 +704,9 @@ class SymbolLibraries(_Libraries[SymbolLibrary]):
 
     _library_type: LibraryType = "symbol"
 
+    def _cache(self, tables: _TableSet) -> dict[Path, SymbolLibrary]:
+        return tables.symbol_cache
+
     def _load_model(self, path: Path) -> SymbolLibrary:
         return SymbolLibrary.load(path)
 
@@ -571,6 +724,9 @@ class FootprintLibraries(_Libraries["LoadedFootprintLibrary"]):
     """
 
     _library_type: LibraryType = "footprint"
+
+    def _cache(self, tables: _TableSet) -> dict[Path, LoadedFootprintLibrary]:
+        return tables.footprint_cache
 
     def _load_model(self, path: Path) -> LoadedFootprintLibrary:
         return LoadedFootprintLibrary.load(path)
@@ -766,12 +922,48 @@ class LoadedFootprintLibrary:
         self._live.pop(name, None)
 
 
+def _project_table_set(
+    symbol_table: LibraryTable,
+    footprint_table: LibraryTable,
+    *,
+    directory: Path,
+    text_variables: Mapping[str, str],
+) -> _TableSet:
+    """A project's own table set: the project layer only (before an add).
+
+    No settings variables, no environment, and no config directory: those
+    are what a root holds (ADR 0010 D4). Relative URIs use the project
+    directory.
+    """
+    tables = _TableSet(
+        settings_variables={},
+        config_home=None,
+        environment={},
+        base_directory=directory,
+        root=False,
+    )
+    tables.bind_project(
+        symbol_table,
+        footprint_table,
+        directory=directory,
+        text_variables=text_variables,
+    )
+    return tables
+
+
+def _table_set_of(table: LibraryTable) -> _TableSet:
+    """The table set that *table* joined: a project's own set, or a root's."""
+    return _JOINED[table]
+
+
 class KiCad:
     """The level-1 root model: settings, global tables, and library collections.
 
     Make one with :meth:`begin` (joins loaded parts, loads no files) or
     :meth:`load` (finds and loads the parts, then calls :meth:`begin`).
-    Projects join the root in #93.
+    :meth:`add` joins one project, as KiCad has one active project; then the
+    project tables go over the global tables. Two projects at once are two
+    roots, each with one project.
     """
 
     def __init__(self, settings: Settings, tables: _TableSet, *, _key: object) -> None:
@@ -779,8 +971,9 @@ class KiCad:
             raise TypeError("Use KiCad.begin(...) or KiCad.load()")
         self._settings = settings
         self._tables = tables
-        self._symbols = SymbolLibraries(tables)
-        self._footprints = FootprintLibraries(tables)
+        self._symbols = SymbolLibraries(lambda: tables)
+        self._footprints = FootprintLibraries(lambda: tables)
+        self._project: Project | None = None
 
     @classmethod
     def begin(
@@ -817,14 +1010,15 @@ class KiCad:
             if table.library_type != kind:
                 raise ValueError(f"Expected a {kind} table: {table.path}")
             if table in _JOINED:
-                raise ValueError(f"Table is already joined to a root: {table.path}")
-        variables = _merge_path_variables(
+                raise ValueError(f"Table is already joined to a model: {table.path}")
+        base = Path.cwd() if base_directory is None else Path(base_directory).absolute()
+        tables = _TableSet(
             settings_variables=settings.path_variables,
             config_home=settings.path.parent,
             environment=dict(os.environ if environment is None else environment),
+            base_directory=base,
+            root=True,
         )
-        base = Path.cwd() if base_directory is None else Path(base_directory).absolute()
-        tables = _TableSet(path_variables=variables, base_directory=base)
         tables.join(symbol_table, "global")
         tables.join(footprint_table, "global")
         return cls(settings, tables, _key=_BEGIN)
@@ -872,6 +1066,63 @@ class KiCad:
             tables[kind] = table
         return cls.begin(settings, tables["symbol"], tables["footprint"])
 
+    def add(self, project: Project) -> None:
+        """Join *project* to this root; its tables then go over the global ones.
+
+        The project's own table set moves into the root's set: the project
+        tables join in project scope, ``KIPRJMOD`` is the project directory
+        (it wins over an inherited value, as KiCad sets it), the project's
+        ``text_variables`` join the root's variables, and relative URIs use
+        the project directory. Libraries and nested tables that the project
+        or the root already loaded stay the same objects. After the add,
+        ``project.symbol_libraries`` and :attr:`symbol_libraries` resolve the
+        same way and return the same library objects. It loads no files.
+
+        A root holds one project, as KiCad has one active project. To work
+        with two projects at once, use two roots.
+
+        Raises:
+            TypeError: *project* is not a ``Project``.
+            ValueError: this root already holds a project; *project* is
+                already in a root; or the project and the root loaded two
+                objects for one table or library file. Nothing changes.
+        """
+        from .projects import Project
+
+        if not isinstance(project, Project):
+            raise TypeError("Expected a Project")
+        if self._project is project:
+            raise ValueError(f"Project is already in this root: {project.directory}")
+        if self._project is not None:
+            raise ValueError(
+                f"This root already holds a project: {self._project.directory}"
+            )
+        current = _table_set_of(project.symbol_table)
+        if current.is_root:
+            raise ValueError(f"Project is already in a root: {project.directory}")
+        self._tables.absorb(current)
+        self._project = project
+
+    def load_project(self, ref: str | PathLike[str]) -> Project:
+        """Load the project that *ref* refers to, add it to this root, return it.
+
+        The convenience of ``Project.load(ref)`` then :meth:`add`.
+
+        Raises:
+            InvalidProjectError: *ref* is not a usable project reference.
+            ValueError: :meth:`add` refused the project.
+        """
+        from .projects import Project
+
+        project = Project.load(ref)
+        self.add(project)
+        return project
+
+    @property
+    def project(self) -> Project | None:
+        """The project that this root holds, or ``None`` before :meth:`add`."""
+        return self._project
+
     @property
     def settings(self) -> Settings:
         """The ``kicad_common.json`` model."""
@@ -884,12 +1135,16 @@ class KiCad:
 
     @property
     def path_variables(self) -> Mapping[str, str]:
-        """The read-only ``${VAR}`` map that resolves URIs in this root."""
+        """The read-only ``${VAR}`` map that resolves URIs in this root.
+
+        After :meth:`add` it includes the project's ``text_variables`` and
+        its ``KIPRJMOD``.
+        """
         return self._tables.path_variables
 
     @property
     def base_directory(self) -> Path:
-        """The base for relative URIs."""
+        """The base for relative URIs: the project directory after :meth:`add`."""
         return self._tables.base_directory
 
     def scope_of(self, table: LibraryTable) -> LibraryScope | None:
@@ -911,22 +1166,28 @@ class KiCad:
 
     @property
     def symbol_tables(self) -> tuple[LibraryTable, ...]:
-        """Every symbol table in include order: the primary, then nested files."""
+        """Every symbol table in include order: global, then the project's.
+
+        Each primary table comes before the nested files it includes.
+        """
         return self._tables.tables("symbol")
 
     @property
     def footprint_tables(self) -> tuple[LibraryTable, ...]:
-        """Every footprint table in include order: the primary, then nested files."""
+        """Every footprint table in include order: global, then the project's.
+
+        Each primary table comes before the nested files it includes.
+        """
         return self._tables.tables("footprint")
 
     @property
     def symbol_libraries(self) -> SymbolLibraries:
-        """The symbol libraries of this model."""
+        """The symbol libraries of this model: project over global after an add."""
         return self._symbols
 
     @property
     def footprint_libraries(self) -> FootprintLibraries:
-        """The footprint libraries of this model."""
+        """The footprint libraries of this model: project over global after an add."""
         return self._footprints
 
 

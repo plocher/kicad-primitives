@@ -10,8 +10,7 @@ from pathlib import Path
 
 from lossless_sexpr import ListNode, TextEdit, apply_edits, parse, quote
 
-from . import _erc_context, _project_files, _project_json, _symbol_parse, tables
-from .kicad import config_dir
+from . import _project_files, _project_json, _symbol_parse, tables
 from .projects import InvalidProjectError, Project
 from .schematics import SchematicConflictError, SheetFile
 
@@ -86,8 +85,15 @@ def collect(
     outputs: dict[Path, bytes],
     targets: dict[Path, Path],
 ) -> tuple[_Directory, ...]:
-    """Preserve only understood local dependencies, or reject before publication."""
-    home = config_dir()  # level-1 rule: may ask kicad-cli (cached)
+    """Preserve only understood local dependencies, or reject before publication.
+
+    Path variables are the model's (owner, #93): the project's own before
+    ``KiCad.add``, the root's and the project's after it. A table that has a
+    loaded model (the project tables, and loaded project-local nested
+    tables) is written from the model's pending content; other files are
+    copied from disk.
+    """
+    library_tables = project._library_tables()
     variables: dict[str, str] | None = None
     directories: list[_Directory] = []
     active: set[Path] = set()
@@ -99,7 +105,7 @@ def collect(
         if variables is None:
             for key in project.text_variables:
                 _project_json.get(project._file._raw, ("text_variables", key))
-            variables = _erc_context._variables(project, home)
+            variables = dict(library_tables.path_variables)
         return variables, dict(variables, KIPRJMOD=str(destination))
 
     def resolve(uri: str, *, new: bool = False) -> Path | None:
@@ -148,7 +154,7 @@ def collect(
             return "${KIPRJMOD}/" + target.relative_to(destination).as_posix()
         return str(source)
 
-    def add(source: Path, target: Path | None = None) -> Path:
+    def add(source: Path, target: Path | None = None, *, capture: bool = True) -> Path:
         if not source.is_relative_to(project.directory):
             raise InvalidProjectError(
                 "Only local dependency files can enter the copy inventory"
@@ -169,14 +175,15 @@ def collect(
                 "Local dependency is outside the supported native copy inventory"
             )
         mapped = target or destination / source.relative_to(project.directory)
-        if source not in captured:
+        if capture and source not in captured:
             captured[source] = _project_files.read(project.directory, source)
         if source in targets and targets[source] != mapped:
             raise InvalidProjectError(
                 "Local dependency has conflicting relocation targets"
             )
         targets[source] = mapped
-        outputs.setdefault(mapped, captured[source].raw)
+        if capture:
+            outputs.setdefault(mapped, captured[source].raw)
         return mapped
 
     def validate_native(source: Path) -> None:
@@ -226,7 +233,17 @@ def collect(
         if source in done:
             return targets[source] if local else source
         active.add(source)
-        if local:
+        model = library_tables.known(source, kind) if local else None
+        if model is not None:
+            # An owned document: its pending content goes into the copy.
+            if model.changed_on_disk():
+                raise SchematicConflictError(
+                    f"Relocation source changed since load: {source}"
+                )
+            on_disk = source.exists() or source.is_symlink()
+            target = add(source, capture=on_disk)
+            raw = model.to_bytes()
+        elif local:
             target = add(source)
             raw = captured[source].raw
         else:
@@ -319,10 +336,11 @@ def collect(
             outputs[pro_target] = _project_json.set_string(
                 outputs[pro_target], (block, *keys), replacement
             )
-    for filename, kind in (("sym-lib-table", "symbol"), ("fp-lib-table", "footprint")):
-        path = project.directory / filename
-        if path.exists() or path.is_symlink():
-            table(path, kind)  # type: ignore[arg-type]
+    for model in (project.symbol_table, project.footprint_table):
+        path = model.path
+        # An empty model of an absent file has nothing to write.
+        if path.exists() or path.is_symlink() or model.is_modified:
+            table(path, model.library_type)
     blocks = project.directory / "design-block-lib-table"
     if blocks.exists() or blocks.is_symlink():
         target = add(blocks)

@@ -8,13 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from kicad_primitives.projects import (
-    InvalidProjectError,
-    Project,
-    ProjectLifecycleError,
-)
-from kicad_primitives.settings import kicad_cli_version
-from tests.kicad_stub import use_fake_kicad_cli
+from kicad_primitives.kicad import KiCad
+from kicad_primitives.projects import InvalidProjectError, Project
+from kicad_primitives.schematics import SchematicConflictError
+from kicad_primitives.settings import Settings
+from kicad_primitives.tables import LibraryTable
 
 _ROOT = "00000000-0000-4000-8000-000000000001"
 _PLACED = "00000000-0000-4000-8000-000000000002"
@@ -39,7 +37,7 @@ _SOURCE = f'''(kicad_sch (version 20260306) (generator eeschema) (uuid "{_ROOT}"
 '''.encode()
 
 
-class ProjectSaveAsTests(unittest.TestCase):
+class SaveAsCase(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -51,12 +49,6 @@ class ProjectSaveAsTests(unittest.TestCase):
         self.pro.write_bytes(_JSON)
         self.sch.write_bytes(_SOURCE)
         self.destination = self.root / "destination"
-        self.config = self.root / "config"
-        self.config.mkdir()
-        environment = patch.dict(os.environ, {"KICAD_CONFIG_HOME": str(self.config)})
-        environment.start()
-        self.addCleanup(environment.stop)
-        use_fake_kicad_cli(self, self.root)  # save-as asks kicad-cli (level 1)
 
     def hierarchy(self, filename: str = "sub/child.kicad_sch") -> Path:
         """Create explicit owned and foreign instance paths for a child file."""
@@ -81,10 +73,12 @@ class ProjectSaveAsTests(unittest.TestCase):
         )
         return path
 
+
+class ProjectSaveAsTests(SaveAsCase):
     def test_save_as_preserves_originals_scopes_metadata_and_rebinds_same_handles(
         self,
     ) -> None:
-        project = Project.open(self.pro)
+        project = Project.load(self.pro)
         schematic = project.schematic().files[0]
         placed = schematic.symbol("R1")
         placed.set_attribute("Value", "22K")
@@ -96,9 +90,7 @@ class ProjectSaveAsTests(unittest.TestCase):
             f'(project "Old" (path "/{_ROOT}"'.encode(),
             f'(project "New" (path "/{_ROOT}"'.encode(),
         )
-        # Save-as asks kicad-cli for its version once (level 1, cached per
-        # process); warm the cache so that the save-as itself runs nothing.
-        kicad_cli_version()
+        # Save-as runs no KiCad: its path variables come from the model.
         with patch(
             "subprocess.run", side_effect=AssertionError("save-as ran a command")
         ):
@@ -121,7 +113,6 @@ class ProjectSaveAsTests(unittest.TestCase):
             {p.name for p in self.destination.iterdir()},
             {"New.kicad_pro", "New.kicad_sch"},
         )
-        project.close()
 
     def test_local_context_closure_preserves_raw_rows_libraries_rules_and_worksheets(
         self,
@@ -194,7 +185,7 @@ class ProjectSaveAsTests(unittest.TestCase):
             for path in self.source.rglob("*")
             if path.is_file()
         }
-        project = Project.open(self.pro)
+        project = Project.load(self.pro)
         project.save_as(self.destination, "New")
         self.assertEqual(
             {p: (p.read_bytes(), p.stat().st_ino) for p in original}, original
@@ -218,8 +209,17 @@ class ProjectSaveAsTests(unittest.TestCase):
                 b'"${KIPRJMOD}/assets/Local.kicad_sym"',
             ),
         )
-        # The copied tables resolve inside the destination (level-0 sequence;
-        # project tables join the root in #93).
+        # The project rebinds to the copied tables, which resolve inside the
+        # destination through the model, and by explicit level-0 values.
+        self.assertEqual(project.symbol_table.path, self.destination / "sym-lib-table")
+        self.assertEqual(
+            project.symbol_libraries.entry("Local").resolved_path,
+            self.destination / "assets/Local.kicad_sym",
+        )
+        self.assertEqual(
+            project.footprint_libraries.entry("Foot").resolved_path,
+            self.destination / "packages/Foot.pretty",
+        )
         variables = {"KIPRJMOD": str(self.destination)}
         bundle = LibraryTable.load(self.destination / "sym-lib-table").entry("Bundle")
         nested = LibraryTable.load(uri_to_path(bundle.uri, variables))
@@ -244,7 +244,7 @@ class ProjectSaveAsTests(unittest.TestCase):
     def test_readonly_original_tree_can_clone_without_permission_or_byte_changes(
         self,
     ) -> None:
-        project = Project.open(self.pro)
+        project = Project.load(self.pro)
         project.schematic().files[0].symbol("R1").set_attribute("Value", "22K")
         for path in (self.pro, self.sch):
             path.chmod(0o444)
@@ -257,13 +257,12 @@ class ProjectSaveAsTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.pro.stat().st_mode), 0o444)
         self.assertEqual(stat.S_IMODE(self.sch.stat().st_mode), 0o444)
         self.assertIn(b'"22K"', project.schematic_file.read_bytes())
-        project.close()
 
     def test_child_layout_foreign_groups_and_retained_child_handles_follow_rebind(
         self,
     ) -> None:
         child_path = self.hierarchy()
-        project = Project.open(self.pro)
+        project = Project.load(self.pro)
         root = project.schematic().files[0]
         child = project.schematic().file(child_path)
         placed = child.symbol("R2")
@@ -303,7 +302,7 @@ class ProjectSaveAsTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.pro.write_bytes(raw)
                 target = self.root / f"json-{index}"
-                Project.open(self.pro).save_as(target, "New")
+                Project.load(self.pro).save_as(target, "New")
                 self.assertEqual((target / "New.kicad_pro").read_bytes(), expected)
                 self.assertEqual(self.pro.read_bytes(), raw)
 
@@ -322,29 +321,27 @@ class ProjectSaveAsTests(unittest.TestCase):
         ):
             with self.subTest(raw=raw):
                 self.pro.write_bytes(raw)
-                project = Project.open(self.pro)
+                project = Project.load(self.pro)
                 with self.assertRaises((ValueError, OSError)):
                     project.save_as(self.destination, "New")
                 self.assertFalse(self.destination.exists())
                 self.assertEqual(project.directory, self.source)
-                self.assertEqual(self.pro.read_bytes(), raw)
-                project.close()
                 self.assertEqual(self.pro.read_bytes(), raw)
 
     def test_root_child_filename_collision_is_rejected_before_any_destination(
         self,
     ) -> None:
         self.hierarchy("New.kicad_sch")
-        project = Project.open(self.pro)
+        project = Project.load(self.pro)
         with self.assertRaises((ValueError, OSError)):
             project.save_as(self.destination, "New")
         self.assertFalse(self.destination.exists())
         self.assertEqual(project.directory, self.source)
 
-    def test_existing_destination_invalid_stem_overlap_and_closed_roots_never_publish(
+    def test_existing_destination_invalid_stem_and_overlap_never_publish(
         self,
     ) -> None:
-        project = Project.open(self.pro)
+        project = Project.load(self.pro)
         for name in (
             "",
             ".",
@@ -369,13 +366,9 @@ class ProjectSaveAsTests(unittest.TestCase):
         with self.assertRaises(InvalidProjectError):
             project.save_as(nested, "New")
         self.assertFalse(nested.exists())
-        project.discard()
-        with self.assertRaises(ProjectLifecycleError):
-            project.save_as(self.root / "closed-target", "New")
-        self.assertFalse((self.root / "closed-target").exists())
 
     def test_native_peer_lock_is_a_query_not_a_save_as_guard(self) -> None:
-        project = Project.open(self.pro)
+        project = Project.load(self.pro)
         project.lock_file.write_bytes(b"native peer")
         self.assertTrue(project.is_locked)
         project.save_as(self.destination, "New")
@@ -394,14 +387,14 @@ class ProjectSaveAsTests(unittest.TestCase):
         )
         self.sch.write_bytes(raw)
         with self.assertRaises(InvalidProjectError):
-            Project.open(self.pro).save_as(self.destination, "New")
+            Project.load(self.pro).save_as(self.destination, "New")
         self.assertEqual(self.sch.read_bytes(), raw)
         self.assertFalse(self.destination.exists())
 
     def test_late_io_failure_retains_original_identity_pending_edits_and_partial_destination(
         self,
     ) -> None:
-        project = Project.open(self.pro)
+        project = Project.load(self.pro)
         schematic = project.schematic().files[0]
         placed = schematic.symbol("R1")
         placed.set_attribute("Value", "22K")
@@ -427,13 +420,11 @@ class ProjectSaveAsTests(unittest.TestCase):
         self.assertEqual(
             (self.destination / "foreign-note").read_bytes(), b"do not remove"
         )
-        project.discard()
-        self.assertEqual(self.sch.read_bytes(), _SOURCE)
 
     def test_destination_output_replaced_during_publication_cannot_rebind_root(
         self,
     ) -> None:
-        project = Project.open(self.pro)
+        project = Project.load(self.pro)
         schematic = project.schematic().files[0]
         schematic.symbol("R1").set_attribute("Value", "22K")
         real_link = os.link
@@ -463,3 +454,110 @@ class ProjectSaveAsTests(unittest.TestCase):
         self.assertTrue(project.is_modified)
         self.assertEqual(self.sch.read_bytes(), _SOURCE)
         self.assertTrue((self.destination / ".foreign-moved.kicad_sch").is_file())
+
+
+class SaveAsTableModelTests(SaveAsCase):
+    """The project tables are owned documents (owner, #93; ADR 0011 D8).
+
+    Save-as writes their pending content into the copy with the URI rewrite,
+    copies from disk only what has no loaded model, and rebinds the project
+    to models of the copied tables, also inside a root.
+    """
+
+    def library(self, relative: str) -> Path:
+        path = self.source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'(kicad_symbol_lib (version 20251024) (symbol "A"))')
+        return path
+
+    def test_pending_project_table_rows_are_written_into_the_copy(self) -> None:
+        self.library("libs/Mine.kicad_sym")
+        project = Project.load(self.pro)
+        self.assertFalse((self.source / "sym-lib-table").exists())
+        old_table = project.symbol_table
+        library = project.symbol_libraries.load(self.source / "libs/Mine.kicad_sym")
+        entry = project.symbol_libraries.add(library, table=old_table)
+        self.assertEqual(entry.uri, "${KIPRJMOD}/libs/Mine.kicad_sym")
+        project.save_as(self.destination, "New")
+        self.assertFalse((self.source / "sym-lib-table").exists())  # not saved
+        copied = self.destination / "sym-lib-table"
+        self.assertEqual(copied.read_bytes(), old_table.to_bytes())
+        self.assertTrue((self.destination / "libs/Mine.kicad_sym").is_file())
+        self.assertFalse((self.destination / "fp-lib-table").exists())
+        self.assertIsNot(project.symbol_table, old_table)
+        self.assertEqual(project.symbol_table.path, copied)
+        self.assertFalse(project.symbol_table.is_modified)
+        self.assertEqual(
+            project.symbol_libraries.entry("Mine").resolved_path,
+            self.destination / "libs/Mine.kicad_sym",
+        )
+        # The old model still models the original location; it left the project.
+        self.assertEqual(old_table.path, self.source / "sym-lib-table")
+
+    def test_a_pending_project_local_nested_table_is_written_from_its_model(
+        self,
+    ) -> None:
+        self.library("libs/Mine.kicad_sym")
+        self.library("libs/More.kicad_sym")
+        nested = self.source / "tables/sym-lib-table"
+        nested.parent.mkdir()
+        nested.write_text(
+            '(sym_lib_table (version 7) (lib (name "Mine") (type "KiCad")'
+            ' (uri "${KIPRJMOD}/libs/Mine.kicad_sym") (options "") (descr "")))\n',
+            encoding="utf-8",
+        )
+        (self.source / "sym-lib-table").write_text(
+            '(sym_lib_table (version 7) (lib (name "Bundle") (type "Table")'
+            ' (uri "${KIPRJMOD}/tables/sym-lib-table") (options "") (descr "")))\n',
+            encoding="utf-8",
+        )
+        project = Project.load(self.pro)
+        before = nested.read_bytes()
+        # The nested table loads on first use; listing the tables uses it.
+        primary, model = project.symbol_tables
+        self.assertIs(primary, project.symbol_table)
+        self.assertEqual(model.path, nested)
+        model.add_entry("More", str(self.source / "libs/More.kicad_sym"))
+        project.save_as(self.destination, "New")
+        self.assertEqual(nested.read_bytes(), before)
+        written = (self.destination / "tables/sym-lib-table").read_text("utf-8")
+        self.assertIn('"${KIPRJMOD}/libs/More.kicad_sym"', written)
+        self.assertEqual(
+            project.symbol_libraries.entry("More").resolved_path,
+            self.destination / "libs/More.kicad_sym",
+        )
+
+    def test_a_table_changed_on_disk_since_load_is_refused_before_writing(
+        self,
+    ) -> None:
+        table = self.source / "sym-lib-table"
+        table.write_text("(sym_lib_table (version 7))\n", encoding="utf-8")
+        project = Project.load(self.pro)
+        table.write_text("(sym_lib_table (version 7)) \n", encoding="utf-8")
+        with self.assertRaises(SchematicConflictError):
+            project.save_as(self.destination, "New")
+        self.assertFalse(self.destination.exists())
+        self.assertEqual(project.directory, self.source)
+
+    def test_a_project_in_a_root_moves_its_layer_to_the_copy(self) -> None:
+        config = self.root / "config"
+        config.mkdir()
+        global_table = LibraryTable.empty(config / "sym-lib-table", "symbol")
+        root = KiCad.begin(
+            Settings.empty(config / "kicad_common.json"),
+            global_table,
+            LibraryTable.empty(config / "fp-lib-table", "footprint"),
+            environment={"KIPRJMOD": "/inherited"},
+            base_directory=self.root,
+        )
+        project = root.load_project(self.pro)
+        old_table = project.symbol_table
+        self.assertEqual(root.path_variables["KIPRJMOD"], str(self.source))
+        project.save_as(self.destination, "New")
+        self.assertIs(root.project, project)
+        self.assertEqual(root.path_variables["KIPRJMOD"], str(self.destination))
+        self.assertEqual(root.base_directory, self.destination)
+        self.assertEqual(root.scope_of(project.symbol_table), "project")
+        self.assertIsNone(root.scope_of(old_table))
+        self.assertEqual(root.scope_of(global_table), "global")
+        self.assertEqual(root.symbol_tables, (global_table, project.symbol_table))

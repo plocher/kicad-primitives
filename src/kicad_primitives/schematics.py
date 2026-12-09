@@ -42,7 +42,6 @@ _FLAG_NAMES = frozenset(
 _WRITE_VERSION = 20260306
 
 if TYPE_CHECKING:
-    from .projects import Project
     from .symbols import SymbolLibrary
 
 __all__ = [
@@ -212,8 +211,6 @@ class PlacedSymbol:
 
     def attribute(self, name: str) -> PlacedAttribute:
         """Return the unique attribute with this name."""
-        if self._owner is not None:
-            self._owner._check_open()
         matches = tuple(
             p for p in self.attributes if _attribute_key(p.name) == _attribute_key(name)
         )
@@ -354,9 +351,6 @@ class SheetFile:
     _document: Document | None = field(
         default=None, init=False, repr=False, compare=False
     )
-    _project: Project | None = field(
-        default=None, init=False, repr=False, compare=False
-    )
     _embedded_handles: dict[str, EmbeddedSymbol] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
@@ -374,8 +368,8 @@ class SheetFile:
         loads of one file are two models (ADR 0010). Record a fingerprint
         (size and content hash) of the bytes read. A missing,
         non-``.kicad_sch``, or unparsable file raises
-        :class:`InvalidSchematicError`. Project sheet files come from
-        :meth:`kicad_primitives.projects.Project.schematic` instead.
+        :class:`InvalidSchematicError`. A project joins sheet files that are
+        already loaded (:meth:`kicad_primitives.projects.Project.begin`).
         """
         return _read_sheet_file(Path(path).expanduser().absolute())
 
@@ -409,11 +403,6 @@ class SheetFile:
         )
         return _sheet_file_from_document(location, parse(source))
 
-    def _check_open(self) -> None:
-        # A project-held sheet file follows its Project's lifecycle (until #93).
-        if self._project is not None:
-            self._project._check_open()
-
     def changed_on_disk(self) -> bool:
         """Whether the file on disk changed since this sheet file was read or saved.
 
@@ -421,7 +410,6 @@ class SheetFile:
         equal and its stamp differs (ADR 0011 D6). A missing file counts as
         changed. This is a query: :meth:`save` does not call it.
         """
-        self._check_open()
         return _symbol_persist.changed_on_disk(self._fingerprint, self.path)
 
     def validate(self) -> None:
@@ -433,7 +421,6 @@ class SheetFile:
             UnsupportedSchematicOperationError: the format is read-only.
             InvalidSchematicError: the current source is not a valid sheet file.
         """
-        self._check_open()
         if self.version != _WRITE_VERSION:
             raise UnsupportedSchematicOperationError(
                 f"Sheet file format {self.version} is read-only: {self.path}"
@@ -455,7 +442,6 @@ class SheetFile:
         with its old mode. A link, a multiply linked file, or a file with no
         write permission bits is refused. Failures keep the unsaved changes.
         """
-        self._check_open()
         output = self.to_bytes()
         written = _symbol_persist.write_source(
             self.path,
@@ -482,7 +468,6 @@ class SheetFile:
         not the file that was read, raises :class:`SchematicConflictError`
         and changes nothing.
         """
-        self._check_open()
         try:
             info = self.path.stat()
             raw = self.path.read_bytes()
@@ -518,7 +503,6 @@ class SheetFile:
     @property
     def embedded_symbols(self) -> tuple[EmbeddedSymbol, ...]:
         """Embedded definitions in source order, with stable object identity."""
-        self._check_open()
         from ._schematic_restore import cache_nodes
 
         nodes = cache_nodes(self)
@@ -529,7 +513,6 @@ class SheetFile:
 
     def embedded_symbol(self, lib_id: str) -> EmbeddedSymbol:
         """Select one unambiguous embedded definition, or raise KeyError."""
-        self._check_open()
         for symbol in self.embedded_symbols:
             if symbol.lib_id == lib_id:
                 return symbol
@@ -542,19 +525,16 @@ class SheetFile:
         Edits set the flag (ADR 0009). An edit back to the original content
         leaves it set; save or revert clears it.
         """
-        self._check_open()
         return self._modified
 
     def to_bytes(self) -> bytes:
         """Preview pending source without writing or running electrical checks."""
-        self._check_open()
         if self._document is None:
             raise UnsupportedSchematicOperationError("Schematic has no source")
         return self._document.source.encode("utf-8")
 
     def erc(self, *, kicad_cli: str | PathLike[str] | None = None) -> ErcReport:
         """Reject document-only ERC because the backend cannot honor that scope."""
-        self._check_open()
         raise UnsupportedSchematicOperationError(
             "Document-only ERC is unsupported; request the full hierarchy on Project.erc"
         )
@@ -562,7 +542,6 @@ class SheetFile:
     def _set_attribute(self, symbol: PlacedSymbol, name: str, value: str) -> None:
         if not isinstance(name, str) or not isinstance(value, str):
             raise TypeError("Attribute name and value must be strings")
-        self._check_open()
         if not name or "\x00" in name or "\x00" in value:
             raise ValueError("Attribute name must be nonempty; NUL is not supported")
         name.encode("utf-8")
@@ -630,7 +609,6 @@ class SheetFile:
     def _delete_attribute(self, symbol: PlacedSymbol, name: str) -> None:
         if not isinstance(name, str):
             raise TypeError("Attribute name must be a string")
-        self._check_open()
         if not name or "\x00" in name:
             raise ValueError("Attribute name must be nonempty; NUL is not supported")
         name.encode("utf-8")
@@ -662,7 +640,6 @@ class SheetFile:
         self._accept_document(updated)
 
     def _accept_document(self, updated: SheetFile) -> None:
-        self._check_open()
         changed = self.to_bytes() != updated.to_bytes()
         for old, new in zip(self.symbols, updated.symbols, strict=True):
             object.__setattr__(old, "attributes", new.attributes)
@@ -674,7 +651,6 @@ class SheetFile:
 
     def symbol(self, reference: str) -> PlacedSymbol:
         """Return the unique placed symbol with this reference."""
-        self._check_open()
         matches = tuple(s for s in self.symbols if s.reference == reference)
         if not matches:
             raise KeyError(reference)
@@ -688,24 +664,25 @@ class SheetFile:
 class Schematic:
     """The project's set of sheet trees, as one document (KiCad ``SCHEMATIC``).
 
-    Opening loads every sheet file reachable from the top-level sheets. A file
-    that several sheet symbols use loads once, as one :class:`SheetFile`.
-    There is no hidden root: each top-level sheet is the root of one tree.
-    Entry is through :meth:`kicad_primitives.projects.Project.schematic`.
+    It joins sheet files that are already loaded and reads no file. A file
+    that several sheet symbols use is one :class:`SheetFile`. There is no
+    hidden root: each top-level sheet is the root of one tree. Entry is
+    through :meth:`kicad_primitives.projects.Project.schematic`.
     """
 
-    def __init__(self, project: Project, roots: tuple[Path, ...]) -> None:
-        self._project = project
+    def __init__(
+        self, roots: tuple[Path, ...], sheet_files: Mapping[Path, SheetFile]
+    ) -> None:
         self._roots = roots
         self._files: dict[Path, SheetFile] = {}
-        self._load()
+        self._load(sheet_files, read=False)
 
-    def _check_open(self) -> None:
-        self._project._check_open()
+    def _load(self, available: Mapping[Path, SheetFile], *, read: bool) -> None:
+        """Walk every tree over *available* sheet files, keyed by normalized path.
 
-    def _load(self) -> None:
-        """Walk every tree; reuse loaded sheet files that are still reachable."""
-        previous = self._files
+        A sheet file that is not available raises, or, with *read* (revert
+        only), is read from disk.
+        """
         loaded: dict[Path, SheetFile] = {}
         active: set[Path] = set()
 
@@ -716,12 +693,11 @@ class Schematic:
                 )
             if path in loaded:
                 return
-            if not path.is_file():
-                raise InvalidSchematicError(f"Missing sheet file: {path}")
-            sheet_file = previous.get(path)
+            sheet_file = available.get(path)
             if sheet_file is None:
+                if not read or not path.is_file():
+                    raise InvalidSchematicError(f"Missing sheet file: {path}")
                 sheet_file = _read_sheet_file(path)
-                object.__setattr__(sheet_file, "_project", self._project)
             loaded[path] = sheet_file
             active.add(path)
             for sheet in sheet_file.sheet_symbols:
@@ -739,18 +715,15 @@ class Schematic:
     @property
     def files(self) -> tuple[SheetFile, ...]:
         """Every sheet file once, in walk order: each tree depth-first, roots first."""
-        self._check_open()
         return tuple(self._files.values())
 
     @property
     def root_files(self) -> tuple[SheetFile, ...]:
         """The sheet files of the top-level sheets, in project order."""
-        self._check_open()
         return tuple(self._files[Path(os.path.abspath(root))] for root in self._roots)
 
     def file(self, path: str | PathLike[str]) -> SheetFile:
         """Return the sheet file at *path*, or raise ``KeyError`` for an outsider."""
-        self._check_open()
         target = Path(path).expanduser().resolve()
         for sheet_file in self._files.values():
             if sheet_file.path.resolve() == target:
@@ -760,7 +733,6 @@ class Schematic:
     @property
     def is_modified(self) -> bool:
         """Whether any sheet file has unsaved changes."""
-        self._check_open()
         return any(sheet_file.is_modified for sheet_file in self._files.values())
 
     def validate(self) -> None:
@@ -772,7 +744,6 @@ class Schematic:
             SchematicSaveError: some changed sheet files have invalid content
                 or a read-only format. ``results`` names them.
         """
-        self._check_open()
         from . import _schematic_save
 
         _schematic_save.validate(self)
@@ -798,7 +769,6 @@ class Schematic:
             SchematicSaveError: not every sheet file was written.
                 ``results`` lists each one as written or failed.
         """
-        self._check_open()
         from . import _schematic_save
 
         _schematic_save.save(self)
@@ -814,7 +784,6 @@ class Schematic:
         trees are walked again, so sheet files that are no longer reachable
         leave :attr:`files` and newly reachable ones join it.
         """
-        self._check_open()
         conflicts = [
             sheet_file.path
             for sheet_file in self._files.values()
@@ -825,7 +794,7 @@ class Schematic:
             raise SchematicConflictError(f"Cannot revert; changed on disk: {names}")
         for sheet_file in self._files.values():
             sheet_file.revert()
-        self._load()
+        self._load(self._files, read=True)
 
     def _write_order(self) -> tuple[SheetFile, ...]:
         """Every loaded sheet file once, each child before its parents."""

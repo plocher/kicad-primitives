@@ -218,7 +218,6 @@ def update_definition(
     schematic: SheetFile, lib_id: str, library: SymbolLibrary, name: str
 ) -> None:
     """Replace the embedded *lib_id* definition with *name* from *library*."""
-    schematic._check_open()
     if not isinstance(library, SymbolLibrary):
         raise TypeError("library must be a loaded SymbolLibrary")
     if not isinstance(name, str) or not name:

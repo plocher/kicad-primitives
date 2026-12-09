@@ -209,9 +209,7 @@ def acquire_erc(
     pending = capture_pending(project, operation="ERC")
     root, documents, content = pending.root, pending.documents, pending.content
     origins = _sheet_origins(root, documents, dict(content))
-    config_home, symbol_table, footprint_table = library_table_snapshot(
-        project, kicad_cli=kicad_cli
-    )
+    config_home, symbol_table, footprint_table = library_table_snapshot(project)
     snapshot = ErcSnapshot(
         pending.snapshot,
         config_home,

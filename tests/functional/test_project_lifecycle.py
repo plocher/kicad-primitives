@@ -1,7 +1,8 @@
-"""Project save, close, and discard through public artifact seams (ADR 0011 D5).
+"""Project save and schematic revert through public artifact seams (ADR 0010).
 
-``project.save()`` saves every changed document the project owns and nothing
-else: it runs no KiCad, writes no backup, and checks no lock.
+``project.save()`` saves the project's documents (the whole schematic) and
+nothing else: it runs no KiCad, writes no backup, and checks no lock. A
+project has no close, discard, ``on_close``, or ``with`` (ADR 0010 D6).
 """
 
 import errno
@@ -11,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from kicad_primitives.projects import Project, ProjectUnsavedError
+from kicad_primitives.projects import Project
 from kicad_primitives.schematics import (
     SchematicConflictError,
     SchematicSaveError,
@@ -45,7 +46,7 @@ class ProjectCase(unittest.TestCase):
         child = self.root / "sub/child.kicad_sch"
         child.parent.mkdir()
         child.write_bytes(SOURCE.replace(b"R1", b"R2").replace(b"uuid-r1", b"uuid-r2"))
-        return Project.open(self.pro), child
+        return Project.load(self.pro), child
 
     def snapshot(self) -> dict[Path, tuple[bytes, int, int]]:
         return {
@@ -56,17 +57,31 @@ class ProjectCase(unittest.TestCase):
 
 
 class ProjectLifecycleTests(ProjectCase):
-    def test_clean_open_and_close_write_nothing(self) -> None:
+    def test_load_and_read_write_nothing_and_the_model_has_no_close(self) -> None:
         before = self.snapshot()
-        project = Project.open(self.pro)
+        project = Project.load(self.pro)
         project.schematic().files[0].symbol("R1").attribute("Value")
-        project.close()
-        self.assertTrue(project.is_closed)
         self.assertEqual(self.snapshot(), before)
+        for name in ("open", "close", "discard", "is_closed", "on_close"):
+            self.assertFalse(hasattr(project, name), name)
+        self.assertFalse(hasattr(project, "__enter__"))
+        from kicad_primitives import projects
+
+        for name in ("ProjectLifecycleError", "ProjectUnsavedError", "OnClose"):
+            self.assertFalse(hasattr(projects, name), name)
+
+    def test_a_dropped_project_loses_its_edits_and_writes_nothing(self) -> None:
+        before = self.snapshot()
+        project = Project.load(self.pro)
+        project.schematic().files[0].symbol("R1").set_attribute("Value", "22K")
+        del project
+        self.assertEqual(self.snapshot(), before)
+        again = Project.load(self.pro)
+        self.assertEqual(again.schematic().files[0].symbol("R1").value, "10K")
 
     def test_clean_save_writes_the_same_bytes(self) -> None:
         before = {path: data[0] for path, data in self.snapshot().items()}
-        project = Project.open(self.pro)
+        project = Project.load(self.pro)
         project.schematic()
         project.save()  # Like KiCad: every sheet file is written.
         self.assertEqual(
@@ -96,15 +111,8 @@ class ProjectLifecycleTests(ProjectCase):
             (self.root / "~board.kicad_pro.lck").read_bytes(), b"peer lock"
         )
 
-    def test_dirty_close_saves_then_closes(self) -> None:
-        project = Project.open(self.pro)
-        project.schematic().files[0].symbol("R1").set_attribute("Value", "22K")
-        project.close()
-        self.assertTrue(project.is_closed)
-        self.assertEqual(self.sch.read_bytes(), EDITED)
-
-    def test_failed_close_raises_and_stays_open_with_pending_changes(self) -> None:
-        project = Project.open(self.pro)
+    def test_save_writes_the_edit_and_a_failed_save_keeps_it(self) -> None:
+        project = Project.load(self.pro)
         sheet = project.schematic().files[0]
         sheet.symbol("R1").set_attribute("Value", "22K")
         with (
@@ -114,54 +122,16 @@ class ProjectLifecycleTests(ProjectCase):
             ),
             self.assertRaises(SchematicSaveError) as caught,
         ):
-            project.close()
+            project.save()
         self.assertEqual(
             [(r.path, r.status) for r in caught.exception.results],
             [(self.sch, "failed")],
         )
-        self.assertFalse(project.is_closed)
         self.assertTrue(project.is_modified)
         self.assertEqual(self.sch.read_bytes(), SOURCE)
-
-    def test_with_block_saves_on_normal_exit_and_discards_on_exception(
-        self,
-    ) -> None:
-        with Project.open(self.pro) as project:
-            project.schematic().files[0].symbol("R1").set_attribute("Value", "22K")
-        self.assertTrue(project.is_closed)
+        project.save()
+        self.assertFalse(project.is_modified)
         self.assertEqual(self.sch.read_bytes(), EDITED)
-        with self.assertRaises(KeyError), Project.open(self.pro) as project:
-            project.schematic().files[0].symbol("R1").set_attribute("Value", "33K")
-            raise KeyError("client failure")
-        self.assertTrue(project.is_closed)
-        self.assertEqual(self.sch.read_bytes(), EDITED)
-
-    def test_discard_exits_without_io_and_rejects_owned_operational_handles(
-        self,
-    ) -> None:
-        project = Project.open(self.pro)
-        schematic = project.schematic()
-        sheet = schematic.files[0]
-        placed = sheet.symbol("R1")
-        attribute = placed.attribute("Value")
-        placed.set_attribute("Value", "pending")
-        before = self.snapshot()
-        project.discard()
-        project.close()
-        self.assertEqual(attribute.value, "10K")
-        self.assertEqual(self.snapshot(), before)
-        for action in (
-            lambda: project.schematic(),
-            lambda: project.save(),
-            lambda: schematic.save(),
-            lambda: schematic.files,
-            lambda: sheet.save(),
-            lambda: sheet.to_bytes(),
-            lambda: sheet.symbol("R1"),
-            lambda: placed.set_attribute("Value", "late"),
-        ):
-            with self.assertRaises(RuntimeError):
-                action()
 
     def test_partial_failure_saves_what_it_can_and_a_later_save_finishes(
         self,
@@ -191,95 +161,6 @@ class ProjectLifecycleTests(ProjectCase):
         project.save()
         self.assertFalse(project.is_modified)
         self.assertIn(b'"33K"', child_path.read_bytes())
-
-    def test_terminal_project_rejects_retained_embedded_and_placed_queries(
-        self,
-    ) -> None:
-        from kicad_primitives.symbols import SymbolLibrary
-
-        self.sch.write_bytes(
-            SOURCE.replace(
-                b"(generator eeschema)",
-                b'(generator eeschema) (lib_symbols (symbol "Device:R"))',
-            )
-        )
-        parent_path = self.root / "Parent.kicad_sym"
-        parent_path.write_bytes(b'(kicad_symbol_lib (version 20251024) (symbol "R"))')
-        parent = SymbolLibrary.load(parent_path)
-        project = Project.open(self.pro)
-        sheet = project.schematic().files[0]
-        embedded = sheet.embedded_symbol("Device:R")
-        placed = sheet.symbol("R1")
-        project.discard()
-        for action in (
-            lambda: embedded.update_from_library(parent, "R"),
-            lambda: placed.attribute("Value"),
-            lambda: sheet.embedded_symbols,
-            lambda: project.erc(),
-            lambda: project.schematic_files(),
-        ):
-            with self.assertRaises(RuntimeError):
-                action()
-
-    def test_save_ignores_files_that_were_never_opened(self) -> None:
-        project, child = self.hierarchy()
-        before = self.snapshot()
-        os.utime(child, None)
-        project.save()
-        project.close()
-        after = self.snapshot()
-        self.assertEqual(
-            {p: v[:2] for p, v in after.items()}, {p: v[:2] for p, v in before.items()}
-        )
-
-
-class OnCloseTests(ProjectCase):
-    """KiCad's close-project dialog: save all, do not save, or cancel."""
-
-    def test_on_close_save_is_the_default(self) -> None:
-        self.assertEqual(Project.open(self.pro).on_close, "save")
-
-    def test_on_close_discard_drops_unsaved_changes(self) -> None:
-        project = Project.open(self.pro, on_close="discard")
-        project.schematic().files[0].symbol("R1").set_attribute("Value", "22K")
-        project.close()
-        self.assertTrue(project.is_closed)
-        self.assertEqual(self.sch.read_bytes(), SOURCE)
-
-    def test_on_close_raise_names_unsaved_files_and_stays_open(self) -> None:
-        _, child = self.hierarchy()
-        project = Project.open(self.pro, on_close="raise")
-        _root_file, child_file = project.schematic().files
-        child_file.symbol("R2").set_attribute("Value", "33K")
-        with self.assertRaises(ProjectUnsavedError) as caught:
-            project.close()
-        self.assertEqual(caught.exception.unsaved, (child,))
-        self.assertFalse(project.is_closed)
-        child_file.save()
-        project.close()
-        self.assertTrue(project.is_closed)
-        self.assertIn(b'"33K"', child.read_bytes())
-        clean = Project.open(self.pro, on_close="raise")
-        clean.schematic()
-        clean.close()
-        self.assertTrue(clean.is_closed)
-
-    def test_with_block_applies_on_close_and_discards_on_exception(self) -> None:
-        with (
-            self.assertRaises(ProjectUnsavedError),
-            Project.open(self.pro, on_close="raise") as project,
-        ):
-            project.schematic().files[0].symbol("R1").set_attribute("Value", "22K")
-        self.assertFalse(project.is_closed)
-        project.discard()
-        with self.assertRaises(KeyError), Project.open(self.pro) as project:
-            project.schematic().files[0].symbol("R1").set_attribute("Value", "22K")
-            raise KeyError("client failure")
-        self.assertEqual(self.sch.read_bytes(), SOURCE)
-
-    def test_invalid_on_close_fails_at_open(self) -> None:
-        with self.assertRaises(ValueError):
-            Project.open(self.pro, on_close="maybe")  # type: ignore[arg-type]
 
 
 class SchematicRevertTests(ProjectCase):

@@ -30,8 +30,12 @@ def main() -> None:
                     shutil.copyfile(path, root / path.name)
         config = root / "config"
         config.mkdir()
+        # An empty KICAD_CONFIG_HOME keeps kicad-cli's own global tables empty.
+        # ERC checks the model (#93): after a table file changes on disk, the
+        # verifier loads the project again.
+        pro = root / "cpNode-IOX.kicad_pro"
         with patch.dict(os.environ, {"KICAD_CONFIG_HOME": str(config)}):
-            project = Project.open(root / "cpNode-IOX.kicad_pro")
+            project = Project.load(pro)
             schematic = project.schematic().files[0]
             baseline = project.erc(kicad_cli=args.kicad_cli)
             assert isinstance(baseline, ErcReport)
@@ -88,8 +92,13 @@ def main() -> None:
                 assert {"error", "warning", "exclusion"}.issubset(
                     raw["included_severities"]
                 )
+            project = Project.load(pro)
             relative_report = project.erc(kicad_cli=args.kicad_cli)
-            # Level-0 walk of the include chain (project tables join the root in #93).
+            assert (
+                project.symbol_libraries.entry("SPCoast").resolved_path
+                == root / "local.kicad_sym"
+            )
+            # The same include chain, walked with level-0 calls.
             first_table = LibraryTable.load(root / "sym-lib-table")
             nested_one = LibraryTable.load(
                 uri_to_path(first_table.entry("First").uri, {}, base_directory=root)
@@ -132,6 +141,8 @@ def main() -> None:
                 uri_to_path(dag_table.entries[0].uri, {}, base_directory=root)
                 == root / "local.kicad_sym"
             )
+            project = Project.load(pro)
+            schematic = project.schematic().files[0]
             schematic.symbol("R3").set_attribute("Value", "22K")
             original = {
                 p: (p.read_bytes(), p.stat().st_ino)

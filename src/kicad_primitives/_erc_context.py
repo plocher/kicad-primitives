@@ -1,60 +1,31 @@
 """Faithful native local library registrations for a temporary ERC project.
 
-The nested-table walk, scope precedence, and path-variable merge are the
-level-1 rules of :mod:`kicad_primitives.kicad` (one reader). This module adds
-only ERC's strict checks and the raw-row staging of the winning leaves.
+ERC checks the model (owner, #93): the library context is the table set that
+the project resolves through. Before ``KiCad.add(project)`` that is the
+project's own tables with its ``text_variables`` and ``KIPRJMOD``; after it,
+the project tables over the root's global tables, with the root's path
+variables. The nested-table walk, scope precedence, and path-variable merge
+are the level-1 rules of :mod:`kicad_primitives.kicad` (one reader). This
+module adds only ERC's strict checks and the raw-row staging of the winning
+leaves. It reads no configuration file; KiCad resolves any nickname that the
+staged table does not hold from its own configuration, as it does for a
+project with no root.
 """
 
 from __future__ import annotations
 
-import os
-from os import PathLike
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from lossless_sexpr import AtomNode, ListNode, ParseError, parse, quote
 
-from . import kicad, tables
+from . import tables
 from ._erc_types import ErcContextError
-from .kicad import config_dir
-from .settings import InvalidSettingsError, Settings
 
 if TYPE_CHECKING:
+    from .kicad import _TableSet
     from .projects import Project
-
-
-def _settings_variables(home: Path) -> dict[str, str]:
-    """The ``kicad_common.json`` path variables, strictly validated."""
-    common = home / "kicad_common.json"
-    if not common.exists():
-        return {}
-    try:
-        payload = Settings.load(common).data
-    except (OSError, InvalidSettingsError) as exc:
-        raise ErcContextError(f"Cannot capture KiCad path variables: {common}") from exc
-    environment = payload.get("environment", {})
-    if not isinstance(environment, dict):
-        raise ErcContextError("Invalid KiCad environment configuration")
-    # A fresh KiCad 10 writes "vars": null when no path variable is set.
-    raw = environment.get("vars") or {}
-    if not isinstance(raw, dict) or any(
-        not isinstance(k, str) or not isinstance(v, str) for k, v in raw.items()
-    ):
-        raise ErcContextError("Invalid KiCad path-variable map")
-    return dict(raw)
-
-
-def _variables(project: Project, home: Path) -> dict[str, str]:
-    """The project's effective path variables, by the one level-1 merge."""
-    return kicad._merge_path_variables(
-        settings_variables=_settings_variables(home),
-        config_home=home,
-        # KIPRJMOD is this project's directory, never an inherited value.
-        environment={k: v for k, v in os.environ.items() if k != "KIPRJMOD"},
-        # Use this project's variables, never a discovered sibling .kicad_pro.
-        project_variables=project.text_variables,
-        project_directory=project.directory,
-    )
 
 
 def _field(node: ListNode, head: str) -> AtomNode:
@@ -67,7 +38,7 @@ def _field(node: ListNode, head: str) -> AtomNode:
     return atom
 
 
-def _check_uri(uri: str, variables: dict[str, str]) -> None:
+def _check_uri(uri: str, variables: Mapping[str, str]) -> None:
     expanded = tables._expand_library_uri(uri, variables)
     if not expanded.strip() or "${" in expanded or "$(" in expanded:
         raise ErcContextError("Unresolved or empty library URI in original context")
@@ -76,7 +47,7 @@ def _check_uri(uri: str, variables: dict[str, str]) -> None:
 
 
 def _rows(
-    table: tables.LibraryTable, root_name: str, variables: dict[str, str]
+    table: tables.LibraryTable, root_name: str, variables: Mapping[str, str]
 ) -> dict[str, tuple[str, int, int]]:
     """Check one table strictly; map each nickname to its last raw row and URI span."""
     try:
@@ -134,29 +105,13 @@ def _rows(
 
 
 def _snapshot_kind(
-    project: Project,
-    home: Path,
-    variables: dict[str, str],
+    table_set: _TableSet,
     library_type: tables.LibraryType,
     root_name: str,
     suffix: str,
 ) -> bytes:
-    table_set = kicad._TableSet(
-        path_variables=variables,
-        base_directory=project.directory,
-        project_directory=project.directory,
-    )
-    name = "sym-lib-table" if library_type == "symbol" else "fp-lib-table"
+    variables = table_set.path_variables
     try:
-        for primary, scope in (
-            (home / name, "global"),
-            (project.directory / name, "project"),
-        ):
-            if primary.exists() or primary.is_symlink():
-                table = tables.LibraryTable.load(primary)
-                if table.library_type != library_type:
-                    raise ErcContextError(f"Expected one native {root_name}: {primary}")
-                table_set.join(table, scope)  # type: ignore[arg-type]
         leaves = table_set.leaves(library_type, strict=True)
         rows = {
             t.path.resolve(): _rows(t, root_name, variables)
@@ -183,22 +138,15 @@ def _snapshot_kind(
     return staged.encode("utf-8")
 
 
-def library_table_snapshot(
-    project: Project, *, kicad_cli: str | PathLike[str] | None
-) -> tuple[Path, bytes, bytes]:
-    """Flatten native effective leaves while preserving raw metadata and context.
+def library_table_snapshot(project: Project) -> tuple[Path | None, bytes, bytes]:
+    """Flatten the model's effective leaves, keeping raw metadata and context.
 
-    The config directory follows the full level-1 order; ERC runs KiCad, so
-    asking the same *kicad_cli* for its version is part of its purpose.
+    Return the root's config directory (``None`` for a project with no
+    root) and the staged ``sym-lib-table`` and ``fp-lib-table`` bytes.
     """
-    home = config_dir(kicad_cli=kicad_cli)
-    variables = _variables(project, home)
+    table_set = project._library_tables()
     return (
-        home,
-        _snapshot_kind(
-            project, home, variables, "symbol", "sym_lib_table", ".kicad_sym"
-        ),
-        _snapshot_kind(
-            project, home, variables, "footprint", "fp_lib_table", ".pretty"
-        ),
+        table_set.config_home if table_set.is_root else None,
+        _snapshot_kind(table_set, "symbol", "sym_lib_table", ".kicad_sym"),
+        _snapshot_kind(table_set, "footprint", "fp_lib_table", ".pretty"),
     )
