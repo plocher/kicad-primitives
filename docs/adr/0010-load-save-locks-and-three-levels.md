@@ -193,7 +193,7 @@ A file kind with no loader gets a placeholder. The placeholder raises an explici
 ### D4. Level 1: the model
 
 - **The root.** `KiCad.begin(settings, symbol_table, footprint_table)` joins parts that are already loaded. It loads no files. The environment and the base directory default to the process's, read once in begin; a caller can pass its own. A test harness passes its own parts. `KiCad.load()` is built on `begin`: it finds the configuration directory, loads the three files, reads the path variables of the process environment, and joins them.
-- **A project** is an association of files: the project file, the sheet files, the tables, the board, and the settings for fabrication. `Project.begin(...)` joins loaded parts and reads nothing, as `KiCad.begin` does. `Project.load(ref)` is built on it: it finds the project file, walks the sheet hierarchy, loads each sheet once, and joins them. The reference rule of ADR 0011 D2 stays.
+- **A project** is an association of files: the project file, the sheet files, the tables, the board, and the settings for fabrication. `Project.begin(...)` joins loaded parts and loads no files, as `KiCad.begin` does. `Project.load(ref)` is built on it: it finds the project file, walks the sheet hierarchy, loads each sheet once, and joins them. The reference rule of ADR 0011 D2 stays.
 - **Models join the root by an explicit add.** Models are loaded independently. An add joins a project to the root, and the project tables then go over the global tables. A model that is not added works alone, but it cannot use what the root holds. Before the add, a project resolves only its own tables. A convenience can load and add in one call.
 - **Tables.** A table can include other table files. The set of tables is a level-1 association that follows KiCad's include rule.
 - **Parts are single inside one model.** A part reached twice is the same object. Two loads of the same project are two models.
@@ -231,7 +231,7 @@ while todo:
         sheets[path] = SheetFile.load(path)
         todo += [path.parent / s.filename for s in sheets[path].sheet_symbols]
 
-# Level 1: join. These calls read nothing.
+# Level 1: join. These calls load no files.
 root    = KiCad.begin(settings, global_syms, global_fps)
 project = Project.begin(project_file, sheets, project_syms, project_fps)
 root.add(project)                                   # project tables now go over the global ones

@@ -1,35 +1,35 @@
-# Projects: context, save, close, backup, and save-as
+# Projects: the project model, save, backup, and save-as
 
 ## Scope
 
-`kicad_primitives.projects.Project` is the layer-1 scope for one KiCad project directory ([ADR 0011](adr/0011-schematic-document-model-save-and-revert.md)).
-It establishes design context: root sheet files, the hierarchy, and project `text_variables`.
-It owns the project's documents. Today that is the schematic (see [schematics.md](schematics.md)).
-`project.save()` saves every changed document the project owns and does nothing else.
-`project.close()` applies the close decision chosen at open.
+`kicad_primitives.projects.Project` is the level-1 model of one KiCad project ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D4, [ADR 0011](adr/0011-schematic-document-model-save-and-revert.md)).
+A project is an association of loaded files: the project file, the sheet files, the project symbol and footprint library tables, and the board.
+`Project.begin(...)` joins parts that are already loaded. It loads no files. `Project.load(ref)` loads the parts and calls `begin`.
+A project works alone and resolves only its own library tables. `root.add(project)` joins it to a `KiCad` root ([kicad.md](kicad.md)); then the project tables go over the global tables.
+A project has no close, no `discard()`, no `on_close`, and no `with`. A client that drops a project loses its unsaved edits. `open` and `close` will take and release KiCad's project lock ([#94](https://github.com/plocher/kicad-primitives/issues/94)).
+`project.save()` writes the project's documents (today, the whole schematic) and does nothing else.
 `project.backup()` archives the files on disk now. `project.save_as()` writes a copy and rebinds to it.
 None of these operations runs KiCad, checks a lock, or verifies connectivity. Those are client choices.
-`Project.erc()`, `Project.netlist()`, and `Project.export_svgs()` work on pending source without saving it.
+`Project.erc()`, `Project.netlist()`, and `Project.export_svgs()` work on pending content without saving it.
 PCB editing models remain unsupported. Library tables: [tables.md](tables.md). Configuration and `kicad_common.json`: [settings.md](settings.md).
-`kicad_primitives.projects.ProjectFile` is the level-0 model of one `.kicad_pro` file ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D3). `Project` reads its project file through it.
+`kicad_primitives.projects.ProjectFile` is the level-0 model of one `.kicad_pro` file ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D3).
 The package remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** open a project; root sheet files from `top_level_sheets`; read-only `text_variables`; the owned `Schematic`; `save()`, `close()` with `on_close`, `discard()`, and `with`; `backup()`; `save_as()`; lock queries; pending-snapshot `erc()`, `netlist()`, and `export_svgs()`. Level 0: `ProjectFile.load(path)` and `ProjectFile.empty(path)` with `path`, `top_level_sheets`, `text_variables`, and `data`.
-- **Defined, explicit failure:** no or several `*.kicad_pro` files; a missing root sheet file; `on_close="raise"` with unsaved changes; save-as outside the bounded relocation profile. The file kinds with no loader yet raise `FileKindNotImplementedError` (see [File kinds with no loader yet](#file-kinds-with-no-loader-yet)).
+- **Supported:** `Project.load(ref)`; `Project.begin(project_file, sheets, symbol_table, footprint_table, *, board=None)`; root sheet files from `top_level_sheets`; read-only `text_variables`; the `Schematic`; `symbol_table`, `footprint_table`, `symbol_tables`, `footprint_tables`, `symbol_libraries`, and `footprint_libraries`; `save()` and `is_modified`; `backup()`; `save_as()`; lock queries; pending-snapshot `erc()`, `netlist()`, and `export_svgs()`. Level 0: `ProjectFile.load(path)` and `ProjectFile.empty(path)` with `path`, `top_level_sheets`, `text_variables`, and `data`.
+- **Defined, explicit failure:** no or several `*.kicad_pro` files; a missing root or child sheet file; parts that `begin` cannot join; save-as outside the bounded relocation profile. The file kinds with no loader yet raise `FileKindNotImplementedError` (see [File kinds with no loader yet](#file-kinds-with-no-loader-yet)).
 - **Defined, explicit failure (level 0):** `ProjectFile.save()` and `ProjectFile.save_as(path)` exist and raise `OperationNotImplementedError` before they touch the disk (owner, 2026-12-08). `ProjectFile` has no edit operations yet; `Project.save_as()` rewrites the project file bytes itself.
-- **1.0 work in progress:** PCB document reads, DRC reports, and Gerber/drill export ([#34](https://github.com/plocher/kicad-primitives/issues/34)). Until then there is no PCB model on `Project`.
-- **Deferred:** the `KiCad` root scope and library ownership ([#78](https://github.com/plocher/kicad-primitives/issues/78)); sheet instances and per-instance data ([#79](https://github.com/plocher/kicad-primitives/issues/79)); `.kicad_pro` settings editing; variants; Git `.history` interoperability ([#58–60](https://github.com/plocher/kicad-primitives/issues/58)); PCB editing.
+- **1.0 work in progress:** the project lock, `open()` and `close()` ([#94](https://github.com/plocher/kicad-primitives/issues/94)); PCB document reads, DRC reports, and Gerber/drill export ([#34](https://github.com/plocher/kicad-primitives/issues/34)). Until #34 the board has no model: the project keeps its bytes.
+- **Deferred:** sheet instances and per-instance data ([#79](https://github.com/plocher/kicad-primitives/issues/79)); `.kicad_pro` settings editing; variants; Git `.history` interoperability ([#58–60](https://github.com/plocher/kicad-primitives/issues/58)); PCB editing.
 
-## Open a project
+## Load a project
 
 ```python
 from kicad_primitives.projects import Project
 
-project = Project.open("/path/to/board")                   # the directory
-project = Project.open("/path/to/board/board.kicad_sch")   # or any file in it
-project = Project.open()                                   # or the current directory
+project = Project.load("/path/to/board")                   # the directory
+project = Project.load("/path/to/board/board.kicad_sch")   # or any file in it
 
 print(project.directory, project.project_file, project.base_name)
 print(project.root_sheet_files)  # from top_level_sheets, else <name>.kicad_sch
@@ -42,8 +42,65 @@ None raises `InvalidProjectError` ("not a KiCad project"). Several raise `Invali
 The project name is the stem of that file.
 Root sheet files come from `schematic.top_level_sheets` in the project file when present, else `<name>.kicad_sch`.
 A missing root sheet file raises `InvalidProjectError`. Autosave files are never used as roots.
-`schematic_file` is the first root sheet file. The PCB is optional.
-Malformed project JSON raises `InvalidProjectError`.
+`schematic_file` is the first root sheet file.
+
+`Project.load` does these steps:
+
+1. It loads the project file with `ProjectFile.load`. Malformed project JSON raises `InvalidProjectError`.
+2. It walks the sheet hierarchy from the root sheet files and loads each sheet file once with `SheetFile.load`. Each `Sheetfile` resolves relative to its parent sheet file's directory. A file that several sheet symbols use loads once.
+3. It loads the project `sym-lib-table` and `fp-lib-table` with `LibraryTable.load`. A table that does not exist is an empty model (`LibraryTable.empty`); nothing is created on disk.
+4. It reads the board `<name>.kicad_pcb` when it exists.
+5. It calls `Project.begin` with these parts.
+
+A missing or unparsable child sheet file raises `InvalidSchematicError`. KiCad instead shows a missing child as an empty sheet and reports an error; the package refuses, so that a later save cannot create a file the client did not ask for.
+A cyclic hierarchy and a `Sheetfile` with a `${VARIABLE}` raise `UnsupportedSchematicOperationError`.
+Every call makes a new, independent model: two loads of one project are two models. Inside one project, a sheet file or a library reached twice is one object.
+
+## Begin a project from loaded parts
+
+```python
+from kicad_primitives.projects import Project, ProjectFile
+from kicad_primitives.schematics import SheetFile
+from kicad_primitives.tables import LibraryTable
+
+project_file = ProjectFile.load(directory / "board.kicad_pro")
+sheets = [SheetFile.load(directory / "board.kicad_sch"), SheetFile.load(directory / "sub/child.kicad_sch")]
+project = Project.begin(
+    project_file,
+    sheets,
+    LibraryTable.load(directory / "sym-lib-table"),
+    LibraryTable.empty(directory / "fp-lib-table", "footprint"),
+    board=(directory / "board.kicad_pcb").read_bytes(),   # or None
+)
+```
+
+`Project.begin(project_file, sheets, symbol_table, footprint_table, *, board=None)` joins the given objects. It loads no files.
+
+- The project directory is the directory of `project_file`.
+- `sheets` are the sheet files of the hierarchy, each once. Every root sheet file and every sheet file that the hierarchy reaches must be given. A given sheet file that the hierarchy does not reach, and two sheet files for one path, raise `ValueError`. A missing root raises `InvalidProjectError`; a missing child raises `InvalidSchematicError`.
+- `symbol_table` and `footprint_table` are the project's `sym-lib-table` and `fp-lib-table` models. A table of the wrong kind, or a table that is already in another project or root, raises `ValueError`.
+- `board` is the content of `<name>.kicad_pcb`, or `None`. The board has no model until the PCB work (#34); `save_as()` uses these bytes.
+- A refused `begin` leaves the parts free for another `begin`.
+
+## Libraries through the project
+
+```python
+symbols = project.symbol_libraries
+print(symbols.nicknames)                      # the project table only, before an add
+local = symbols["Local"]                      # loads on first use
+symbols.add(library, table=project.symbol_table)   # URI: ${KIPRJMOD}/...
+project.symbol_table.save()                   # the project table saves itself
+
+root.add(project)                             # see kicad.md
+assert project.symbol_libraries["Device"] is root.symbol_libraries["Device"]
+```
+
+`symbol_libraries` and `footprint_libraries` are the same collections as on the root ([kicad.md](kicad.md#libraries-through-the-model)).
+
+- **Before `root.add(project)`**, a project resolves only its own tables. Its path variables are its `text_variables` and `KIPRJMOD` (the project directory). It has no settings variables and no environment, because those are what a root holds ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D4). Relative URIs use the project directory.
+- **After the add**, the project tables go over the root's global tables, with the root's path variables and the project's. `project.symbol_libraries` and `root.symbol_libraries` resolve the same way and return the same library objects. Libraries and nested tables that the project loaded before the add stay the same objects.
+- `symbol_tables` and `footprint_tables` list every table that the project resolves through, in include order: before the add, the project table and its nested files; after it, the same as `root.symbol_tables`.
+- The project tables save themselves (`project.symbol_table.save()`). `project.save()` does not write them.
 
 ## Load one project file
 
@@ -68,17 +125,14 @@ A missing file raises `FileNotFoundError`. A file that is not UTF-8 JSON with an
 ## The schematic
 
 ```python
-schematic = project.schematic()  # the whole document, loaded once
+schematic = project.schematic()  # the whole document, joined in begin
 for sheet_file in schematic.files:
     print(sheet_file.path)
+paths = [f.path for f in schematic.files]
 ```
 
-`schematic()` loads every sheet file reachable from the root sheet files and returns the same object on later calls.
+`schematic()` returns the schematic that `begin` joined: every sheet file reachable from the root sheet files, each once. It reads no file and returns the same object on every call.
 The [schematic usage page](schematics.md) defines the document, its sheet files, edits, save, and revert.
-
-`schematic_files()` lists root and child paths without loading content.
-Each `Sheetfile` resolves relative to its parent sheet's directory.
-Missing children are skipped. Cycles stop after the first visit.
 
 ## Save
 
@@ -88,10 +142,9 @@ if project.is_modified:
     project.save()
 ```
 
-`project.save()` saves every changed document the project owns, without closing.
-Today that is the schematic: `project.save()` calls `Schematic.save()`, which writes every sheet file, as KiCad does, with the bare `SheetFile.save()`. An unchanged sheet file gets the same bytes.
+`project.save()` writes the project's documents. Today that is the schematic: `project.save()` calls `Schematic.save()`, which writes every sheet file, as KiCad does, with the bare `SheetFile.save()`. An unchanged sheet file gets the same bytes.
 It runs no `validate()` and no changed-on-disk check ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md)); call `schematic.validate()` and `SheetFile.changed_on_disk()` first when you want them.
-An artifact that was never opened is never written.
+`is_modified` covers the documents that `save()` writes. The project tables save themselves.
 Files that no editor changes (`.kicad_pro`, `.kicad_prl`, `.kicad_dru`, the PCB, jobsets) are never written.
 A failure raises `SchematicSaveError`. Its `results` list what saved and what did not.
 The [schematic usage page](schematics.md#save) defines what save writes and how it reports failures.
@@ -105,32 +158,11 @@ if project.netlist() == before:
     project.save()
 ```
 
-## Close, discard, and `with`
+## No close
 
-```python
-project = Project.open("/path/to/board", on_close="raise")
-```
-
-`on_close` is chosen at open, as in KiCad's close-project dialog:
-
-- `"save"` (default): `close()` saves every changed owned document, then closes. This is "save all".
-- `"discard"`: `close()` drops all unsaved changes and closes. This is "do not save".
-- `"raise"`: `close()` refuses while anything is unsaved and raises `ProjectUnsavedError`. Its `unsaved` names the changed files. This is "cancel".
-
-A clean project closes without writing, whatever the choice.
-If a `"save"` close fails, `close()` raises and the project stays open with what is still unsaved.
-After `"raise"`, call each document's `save()` or `revert()`, or `discard()` the project, then close again.
-
-`discard()` ends the project and its documents without a read or a write. It cannot fail.
-Owned schematic, sheet-file, placed-symbol, and embedded-symbol operations then raise.
-Close and discard are idempotent.
-
-```python
-with Project.open("/path/to/board") as project:
-    project.schematic().files[0].symbol("R1").set_attribute("Value", "22K")
-# Normal exit: close() applies on_close.
-# An exception inside the block: discard(), nothing written.
-```
+A project is a model, and a model has no close ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D1, D6).
+To keep edits, call `save()`. To drop them, drop the project, or call `schematic.revert()`.
+The sheet files that a project joined are level-0 models; they work on their own, also after a client drops the project.
 
 ## Backup
 
@@ -165,17 +197,21 @@ Project `.history` and Git configuration are not read or written.
 ## Save as a new directory and name
 
 ```python
-project = Project.open("/path/to/Old.kicad_pro")
+project = Project.load("/path/to/Old.kicad_pro")
 sheet = project.schematic().files[0]
 project.save_as("/path/to/new-directory", "New")
 assert project.schematic().files[0] is sheet
 ```
 
-`save_as(destination, name)` writes every owned document with its current unsaved content.
+`save_as(destination, name)` writes every owned document with its current unsaved content (ADR 0011 D8): the sheet files, the project tables, and the project-local nested tables that the project has loaded (owner, #93).
+A table model that is not saved yet goes into the copy with its pending rows. A table model of a file that does not exist, with no edits, writes nothing.
 It copies every other project-local file from disk with the same relative layout.
 It rewrites local references and this project's identity, including this project's instance `(project ...)` entries.
 Other projects' entries stay unchanged. External references stay external and are not copied.
-After success, the project and its documents point at the copy, and `is_modified` is false.
+URIs resolve with the model's path variables: the project's own before `root.add(project)`, the root's and the project's after it. A project with no root has no global path variables, so a reference through a global variable (other than KiCad's standard `KICADn_SYMBOL_DIR`, `KICADn_FOOTPRINT_DIR`, and `KICADn_3DMODEL_DIR`, which stay external) is unresolved, and save-as refuses it. Add the project to a root first.
+After success, as KiCad's Save As opens the copy, the project points at the copy: its sheet files keep their identity and point at the copied files; its project tables are new models of the copied tables; `KIPRJMOD` and the base directory are the new directory, also in a root. `is_modified` is false.
+Library models that the project loaded stay as they are; they still model the original files. A nickname then resolves to the copy.
+A table model that left the project still models the original file.
 The original directory stays untouched.
 Save-as runs no KiCad, writes no backup, and checks no lock.
 
@@ -194,6 +230,7 @@ The local context includes worksheets, simulator workbooks, rules and UI-state f
 Unknown local plugins, nonempty design-block tables, unresolved variables, cycles, links, and local simulation or 3D dependencies fail before the destination is created.
 
 Every captured source is checked again before each write, and every output is checked before the rebind.
+A sheet file or a table model whose file changed on disk since the load raises `SchematicConflictError` before the destination is created.
 A late I/O failure can leave an incomplete destination. The exception names it; the package never deletes it.
 On failure, the original binding and pending edits stay.
 
@@ -206,6 +243,7 @@ for sheet in report.sheets:
 ```
 
 `erc()` checks the full pending hierarchy without saving.
+Its library context is the model's (owner, #93): the project's table models, with pending rows, and after `root.add(project)` the root's global tables and path variables. A project with no root stages only its own rows; KiCad resolves any other nickname from its own configuration. ERC reads no configuration file itself.
 The [schematic usage page](schematics.md#electrical-rule-reports) defines report values, context depth, and failures.
 
 ## Text variables
@@ -235,7 +273,7 @@ and [wildcards_and_files_ext.cpp:126–127](https://github.com/KiCad/kicad-sourc
 Every KiCad file kind has a loader or a placeholder ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D3).
 `kicad_primitives.placeholders` holds the placeholders:
 
-- `Board`: `.kicad_pcb`, until the PCB work (#34). `Project.pcb_file` still names the file.
+- `Board`: `.kicad_pcb`, until the PCB work (#34). `Project.pcb_file` names the file, and the project keeps its bytes (`Project.begin(..., board=...)`).
 - `DrawingSheet`: `.kicad_wks`.
 - `DesignRules`: `.kicad_dru`.
 - `ProjectLocalSettings`: `.kicad_prl`.
@@ -259,28 +297,33 @@ When a real model lands, its class moves to the module of its area.
 - Attribute edits belong to placed symbols, not project-level workflows.
 - PCB document models remain unsupported.
 - Sheet instances and per-instance data are #79 work.
-- A project-owned sheet file has no close or discard of its own (ADR 0010 D6). It follows the project's `close()` or `discard()` until `Project.load` replaces them (#93).
+- A root holds one project, as KiCad has one active project. To work with two projects at once, use two roots ([kicad.md](kicad.md#add-a-project)).
+- No project lock yet: `open()` and `close()` are #94.
 - No connectivity check, lock policy, or backup policy runs inside a primitive.
 - Save-as supports the bounded profile above, not arbitrary relocation layouts.
 
 ## Errors
 
 - `InvalidProjectError`: not a KiCad project, an ambiguous project, a missing root sheet file, invalid `top_level_sheets`, or unreadable project JSON. `ProjectFile.load` raises it for invalid JSON and invalid `top_level_sheets`.
+- `InvalidSchematicError`: `Project.load` of a missing or invalid sheet file; `Project.begin` without a sheet file that the hierarchy reaches.
+- `UnsupportedSchematicOperationError`: a cyclic hierarchy, or a `Sheetfile` with a variable.
+- `InvalidLibraryTableError`: `Project.load` of an invalid project table.
+- `TypeError`: `Project.begin` with a part of the wrong type.
 - `FileNotFoundError`: `ProjectFile.load` of a missing file.
 - `OperationNotImplementedError` (a `NotImplementedError`): `ProjectFile.save()` and `ProjectFile.save_as()`.
 - `FileKindNotImplementedError` (an `OperationNotImplementedError`): `load` or `empty` on a placeholder.
-- `ProjectUnsavedError` (a `ProjectLifecycleError`): `close()` with `on_close="raise"` and unsaved changes.
-- `ProjectLifecycleError`: a closed or discarded project.
 - `ProjectBackupError` (an `OSError`): unsafe backup destination, member, or archive.
-- `SchematicSaveError`: `save()` or a `"save"` close did not write every sheet file.
-- `ValueError`: an invalid `on_close` or `size_limit_bytes`.
+- `SchematicSaveError`: `save()` did not write every sheet file.
+- `SchematicConflictError`: save-as found a source that changed on disk since the load.
+- `ValueError`: `Project.begin` with a table of the wrong kind or in another model, two sheet files for one path, or a sheet file outside the hierarchy; an invalid `size_limit_bytes`.
 - Ordinary `OSError` subclasses apply to underlying filesystem failures.
 
 ## Tests
 
 Donor gates from jBOM project discovery, context, and variables tests are in `tests/functional/test_project_context.py`.
-Lifecycle and `on_close` gates: `tests/functional/test_project_lifecycle.py`.
-Backup gates: `tests/functional/test_project_backup.py`. Save-as gates: `tests/functional/test_project_save_as.py`.
+`Project.begin`, `Project.load`, the add to a root, and the ADR 0010 D4 worked example (both ways): `tests/functional/test_project_model.py`.
+Save, no close, and revert gates: `tests/functional/test_project_lifecycle.py`.
+Backup gates: `tests/functional/test_project_backup.py`. Save-as gates, with the project tables as owned documents and in a root: `tests/functional/test_project_save_as.py`.
 Lock query gates: `tests/functional/test_project_write_lock.py`.
 `ProjectFile` and placeholder gates: `tests/functional/test_level0_files.py`. `tests/unit/test_one_reader.py` proves that `Project` and the table code read `.kicad_pro` through `ProjectFile`.
 The normal suite needs no KiCad install or donor checkout:
@@ -289,6 +332,6 @@ The normal suite needs no KiCad install or donor checkout:
 uv run python -m unittest discover -s tests -q
 ```
 
-The opt-in `tests/verify_project_lifecycle.py --kicad-cli /path/to/kicad-cli` edits a disposable real project, checks the netlist stays equal, saves, backs up, and closes.
+The opt-in `tests/verify_project_lifecycle.py --kicad-cli /path/to/kicad-cli` loads a disposable real project into a root, edits it, checks the netlist stays equal, saves, and backs up.
 `tests/verify_project_save_as.py --kicad-cli /path/to/kicad-cli` renames a current-format root/child/PCB project and checks the netlist stays equal.
 Its native derivation and hashes are in `tests/fixtures/projects/rename-native/PROVENANCE.txt`.

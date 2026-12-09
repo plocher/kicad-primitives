@@ -40,7 +40,7 @@ The 1.0 surface is:
 import hashlib
 from kicad_primitives.projects import Project
 
-project = Project.open("/path/to/board")
+project = Project.load("/path/to/board")
 project.schematic().files[0].symbol("R1").set_attribute("Value", "22K")
 netlist = project.netlist()  # optional kicad_cli="/explicit/path/to/kicad-cli"
 print(netlist.component("R1").value)  # "22K" from pending content
@@ -158,7 +158,6 @@ Format is always `kicadsexpr`. Discovery order: explicit `kicad_cli`, then
 - `UnsupportedSchematicOperationError` / `InvalidSchematicError` /
   `SchematicConflictError`: unsupported, missing, or changed hierarchy for
   `Project.netlist()`.
-- `ProjectLifecycleError`: `Project.netlist()` after close or discard.
 - Ordinary `OSError` subclasses still apply to filesystem failures.
 
 ## Tests

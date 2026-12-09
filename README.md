@@ -23,11 +23,12 @@ Dependency rules are in [ADR 0005](docs/adr/0005-distribution-and-versioning.md)
 - [ADR 0004](docs/adr/0004-first-symbol-library-slice.md) — accepted first slice and done-bar
 - [ADR 0005](docs/adr/0005-distribution-and-versioning.md) — distribution, versioning, and probe install rules
 - [Symbol-library usage](docs/symbol-libraries.md) — inspect declarations/inheritance, edit existing values, and save explicitly
-- [Project context usage](docs/projects.md) — open a project, list hierarchical sheets, read text variables
+- [Projects](docs/projects.md) — `Project.load` / `Project.begin`, the add to a `KiCad` root, project libraries, save, backup, and save-as
 - [Schematics](docs/schematics.md) — inspect/edit supported objects, restore concrete definitions, save with electrical proof, and get full-project pending ERC reports
 - [Footprint libraries](docs/footprint-libraries.md) — `.pretty` directory summaries, live `.kicad_mod` footprints, attribute edits, and ADR 0009 write promises
 - [Settings](docs/settings.md) — find the KiCad configuration directory and load `kicad_common.json` path variables and `auto_backup`
-- [Library tables](docs/tables.md) — global/project symbol and footprint table resolve, discovery under explicit roots, portable URIs, and localized writes
+- [Library tables](docs/tables.md) — one table file per model, discovery under explicit roots, portable URIs, and localized writes
+- [The KiCad root](docs/kicad.md) — `KiCad.begin` / `KiCad.load`, `root.add(project)`, and library collections with project tables over global tables
 - [Connectivity and netlist exchange](docs/netlist.md) — `Project.netlist()` on pending source; parse kicadsexpr `.net` files; obtain/export via private `kicad-cli`
 - [`CONTEXT.md`](CONTEXT.md) — capability and release terminology
 - [`docs/kicad-services-survey-2026-10-12.md`](docs/kicad-services-survey-2026-10-12.md) — founding survey
@@ -73,18 +74,18 @@ Clients load a model, select objects, inspect and edit them, then decide whether
 Edits belong on the relevant objects. Source persistence is explicit.
 [ADR 0008](docs/adr/0008-artifact-objects-and-explicit-persistence.md) records this package-wide direction and the current implementation gaps.
 Schematics support pending-change observation and explicit same-location saves.
-Locks (`open` and `close` on a project) and the level-1 `KiCad` root remain later work.
+Locks (`open` and `close` on a project, #94) remain later work.
 
 The accepted functional TOC includes projects, schematics, PCBs, symbol libraries, footprint libraries, library resolution, and connectivity.
 This is intended scope, not a list of shipped capabilities.
 Implemented services today:
 - `kicad_primitives.symbols.SymbolLibrary` — explicit-path inspection and localized existing-attribute updates, with byte-preserving output ([usage](docs/symbol-libraries.md)).
-- `kicad_primitives.projects.Project` — open a project directory or `.kicad_pro`, list hierarchical schematic paths with parent-relative `Sheetfile` resolution, and read `text_variables` ([usage](docs/projects.md)).
+- `kicad_primitives.projects.Project` — the level-1 project model: `Project.load(ref)` loads the project file, the sheet hierarchy with parent-relative `Sheetfile` resolution, the project tables, and the board, then `Project.begin` joins them; project libraries; `text_variables` ([usage](docs/projects.md)).
 - `kicad_primitives.schematics` via project context — placed attributes, selected concrete embedded restore, verified saves, typed pending `Project.erc()` reports, title block, and geometry read ([usage](docs/schematics.md)).
 - `kicad_primitives.footprints.Footprint` / `FootprintLibrary` — per-file footprints (`Footprint.load`) with attribute edits, `validate()`, `changed_on_disk()`, and bare saves; the `.pretty` directory's table of contents with explicit refresh and delete ([usage](docs/footprint-libraries.md)).
 - `kicad_primitives.settings` / `kicad_primitives.kicad` — the configuration-directory pieces (level 0), the KiCad version and config directory (level 1), and the read-only `Settings` model of `kicad_common.json` ([usage](docs/settings.md)).
 - `kicad_primitives.tables` — one table file per `LibraryTable` with localized row edits and `table.add`; pure `uri_to_path` / `path_to_uri`; `find_libraries` ([usage](docs/tables.md)).
-- `kicad_primitives.kicad.KiCad` — the level-1 root: `KiCad.begin` / `KiCad.load`, global tables with nested includes, and `symbol_libraries` / `footprint_libraries` by nickname or path ([usage](docs/kicad.md)).
+- `kicad_primitives.kicad.KiCad` — the level-1 root: `KiCad.begin` / `KiCad.load`, global tables with nested includes, `add(project)` / `load_project(ref)` with project tables over global tables, and `symbol_libraries` / `footprint_libraries` by nickname or path ([usage](docs/kicad.md)).
 - `kicad_primitives.netlist` — kicadsexpr netlist **exchange** parse and obtain/export; project-owned obtain is `Project.netlist()` ([usage](docs/netlist.md)).
 PCB document models and the remaining TOC areas are not implemented yet. Live connectivity and pin-to-pin trace without an export are deferred past 1.0.
 PCB editing follows the same high-level patterns as schematic and library editing.

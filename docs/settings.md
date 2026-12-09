@@ -68,7 +68,7 @@ config = config_dir("10.0")             # explicit version: runs nothing
 
 The call creates nothing. A test or a converter that must not depend on the machine passes its own directory, an explicit `version`, or a stand-in `kicad_cli`.
 
-Callers: `KiCad.load()` without `config_home`, ERC (with its own `kicad_cli`), and the asset copy of project save-as all use the full order ([kicad.md](kicad.md)).
+Caller: `KiCad.load()` without `config_home` uses the full order ([kicad.md](kicad.md)). ERC and project save-as do not call it: they use the model's library context, the root's when the project is in one (#93; [projects.md](projects.md)).
 
 ## Load
 
@@ -131,7 +131,7 @@ except OperationNotImplementedError as exc:
 ## Tests
 
 Gates for the level-0 pieces, `Settings`, and the empty model are in `tests/functional/test_level0_files.py`. Gates for `kicad_version()` and `config_dir()` are in `tests/functional/test_kicad_root.py`. They use a stand-in `kicad-cli` script or a missing path, so the suite needs no KiCad.
-`tests/unit/test_one_reader.py` proves that the table and ERC code read `kicad_common.json` through `Settings`.
+`tests/unit/test_one_reader.py` proves that `KiCad.load` reads `kicad_common.json` through `Settings`, that the table code reads no settings, and that ERC reads no configuration file.
 
 ```bash
 uv run python -m unittest discover -s tests -q
