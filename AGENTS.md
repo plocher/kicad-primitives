@@ -49,7 +49,7 @@ contract; older versions are supported read-only when possible.
 ### Load and save, locks, and three levels (locked)
 
 Canonical decision: [ADR 0010](docs/adr/0010-load-save-locks-and-three-levels.md). It replaces parts of ADR 0008, ADR 0009, and ADR 0011. Where another line in this file conflicts with it, ADR 0010 wins.
-Transition: the code still has the earlier lifecycle (`open`, `close`, `discard`, `on_close`, the registry, and the checks inside `save()`). The rework is a 1.0 blocker (owner, 2026-11-11; #68). Implementation tickets move the code. New work follows ADR 0010. Do not extend the earlier lifecycle. The usage pages describe the code, so each page changes with its ticket.
+Transition: the model and persistence rework (#89–#93, #99, #100) is landed; only the lock block (#94, blocked on #88) remains.
 Load and save move data and hold nothing. Open and close take and release a lock, and do nothing else.
 Every load makes a new, independent model. No registry, no shared copy, and no close on a model. A model that a client drops loses its unsaved edits.
 `save()` writes the file and checks nothing. It replaces the file whole. The "changed on disk" check, the validity check, and the backup are separate calls.
@@ -78,7 +78,7 @@ The library owns KiCad invariants, source preservation, change tracking, and app
 Project ownership supplies schematic and PCB context. It does not force every edit onto `Project`.
 `set_attribute` means create if absent, update if different, and exact no-op if equal. Reject ambiguity.
 Reference annotation and flags have their own semantics.
-ADR 0010 replaces the ADR 0008 lifecycle of `close()`, `discard()`, and `with`, and the 2026-10-29 close amendment. `SymbolLibrary`, physical `LibraryTable`, `SheetFile`, and `Footprint` keep that lifecycle in code until the implementation tickets land.
+ADR 0010 replaces the ADR 0008 lifecycle of `close()`, `discard()`, and `with`, and the 2026-10-29 close amendment. Every model now uses load and save, with no `close()`, `discard()`, `on_close`, or `with`.
 Single-file save-as refuses existing or unsafe destinations and rebinds only after success.
 KiCad's symbol-library save writes a native `Foo.bak` from the bytes on disk. Under ADR 0010 that backup is a separate call. Table saves do not invent a backup.
 `Project` save, backup, and save-as follow ADR 0011 as amended by ADR 0010. Save writes files only; it runs no KiCad, makes no ZIP, and checks no lock.
