@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add the PCB area: board read, project DRC, and gerber and drill exports (#34). Breaking, pre-1.0:
+  - Add `kicad_primitives.pcbs.Board`, the level-0 model of one `.kicad_pcb` file. It replaces the `Board` placeholder in the ADR 0010 D3 file table (removed from `kicad_primitives.placeholders`). `Board.load(path)` and `Board.empty(path)`; `version`, `generator`, `generator_version`, `title_block`, `aux_origin`, `grid_origin`, and `footprints`; `to_bytes()`, `changed_on_disk()`, a bare `save()`, and `save_as(path)`. No open, close, or `on_close`. The board has no edit operations, so a save rewrites the same bytes. A future format raises `UnsupportedOperationError`; older formats read the legacy `module` and `fp_text` forms.
+  - Add `PlacedFootprint`: reference, value, `lib_id` (the board FPID), uuid, layer, side, placement, `locked`, `footprint_type`, `flags`, `attributes`, the sheet provenance, and pads. The `Footprint` attribute is reported as an attribute beside `lib_id`, not merged into it. One footprint-node reader now serves `Footprint` and `Board`, and one title-block reader serves sheet files and boards (`TitleBlock` is the same type in both modules).
+  - `Project.begin(..., board=...)` takes a `Board` model (was bytes); the board must be `<name>.kicad_pcb` in the project directory. `Project.load(ref)` loads the board when the file exists. Add `Project.board`. `Project.save_as()` writes the board model's bytes and rebinds the same model to the copy.
+  - Add `Project.drc(schematic_parity=False, refill_zones=False)`: KiCad's DRC on the staged board model, the captured `.kicad_pro`, the `.kicad_dru` when present, and the model's library tables (as ERC), with no save. Returns `DrcReport` (`violations`, `unconnected_items`, `schematic_parity`, ignored checks, and `DrcSnapshot` provenance). A nonzero exit or a malformed report raises `DrcAcquisitionError`. ERC and DRC share one strict JSON intake.
+  - Add `Project.export_gerbers(output_dir, layers=None, protel_extensions=True)` and `Project.export_drill(output_dir, separate_plated=False, map_format=None)`: the options that jBOM uses. They render into the stage and publish into a new directory; a failure (`BoardExportError`) publishes nothing. Both return `BoardExport`.
+  - Add the opt-in native gate `tests/verify_board_reports.py`. The jBOM PCB reader tests moved here.
+  (`docs/pcbs.md`, `docs/projects.md`)
+
 - Record the KiCad 10.0.7 lock-file research for the lock block: files locked, record, file-only mechanism versus master's OS lock, existing and crashed locks, and the `is_locked` presence test (`docs/review/kicad-10.0.7-lock-files-2026-12-11.md`; #88).
 
 - Fix `Project.save_as()` policy (#103):
