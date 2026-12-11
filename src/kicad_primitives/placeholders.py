@@ -4,7 +4,7 @@ Every KiCad file kind has a loader or a placeholder. A placeholder has the
 level-0 entry points ``load(path)`` and ``empty(path)``. Each raises
 :class:`FileKindNotImplementedError` before it touches the disk, so a client
 sees at once what is missing. When a real model lands, its class moves to the
-module of its area (for example the board to the PCB area, #34).
+module of its area (the board moved to :mod:`kicad_primitives.pcbs`, #34).
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from typing import NoReturn
 from ._not_implemented import FileKindNotImplementedError, OperationNotImplementedError
 
 __all__ = [
-    "Board",
     "DesignBlockLibraryTable",
     "DesignRules",
     "DrawingSheet",
@@ -46,12 +45,6 @@ class _Placeholder:
     def empty(cls, path: str | PathLike[str]) -> NoReturn:
         """Not implemented: raise :class:`FileKindNotImplementedError`."""
         cls._refuse("empty")
-
-
-class Board(_Placeholder):
-    """Placeholder for one ``.kicad_pcb`` board file, until the PCB work (#34)."""
-
-    _file_kind = ".kicad_pcb"
 
 
 class DrawingSheet(_Placeholder):

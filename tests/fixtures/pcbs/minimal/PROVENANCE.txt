@@ -1,0 +1,7 @@
+Minimal board fixture for the PCB area (#34)
+
+Hand-written for this package in KiCad 10 formats: board 20260206, schematic 20260306.
+The board follows the layout that KiCad 10.0.1 writes (cpNode-IOX as the reference).
+It has two footprints with pads, an Edge.Cuts outline, a title block, and setup origins.
+KiCad 10.0.1 kicad-cli loads it: DRC reports findings (two unconnected nets, library
+checks, back-layer text), and the gerber and drill exports write files.
