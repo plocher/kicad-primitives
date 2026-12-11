@@ -492,11 +492,14 @@ class Project:
         project-local file from disk with the same relative layout,
         rewriting local references and this project's identity (including
         its instance ``(project ...)`` entries). External references stay
-        external and are not copied. After success the project, its sheet
-        files, and its library context point at the copy: the project
-        tables are new models of the copied tables, and ``KIPRJMOD`` is the
-        new directory, also in a root. The original directory stays
-        untouched.
+        external and are not copied; a URI with a path variable that the
+        model does not define is external. Owned documents and the board
+        are written from the model with no changed-on-disk check; call
+        ``changed_on_disk()`` first when you want it. After success the
+        project, its sheet files, and its library context point at the
+        copy: the project tables are new models of the copied tables, and
+        ``KIPRJMOD`` is the new directory, also in a root. The original
+        directory stays untouched.
 
         Refuse an existing or overlapping destination and the documented
         unsupported layouts. The save-as runs no KiCad, writes no backup, and

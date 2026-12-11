@@ -22,7 +22,6 @@ from .projects import (
     InvalidProjectError,
     Project,
     ProjectFile,
-    _companion,
 )
 from .schematics import (
     SchematicConflictError,
@@ -31,7 +30,7 @@ from .schematics import (
 from .tables import LibraryTable
 
 # The mode of a new file that has no source on disk (a table model of an
-# absent file), as LibraryTable.save gives one.
+# absent file, or a model whose file is gone), as LibraryTable.save gives one.
 _NEW_FILE_MODE = 0o600
 
 
@@ -40,15 +39,20 @@ def _current(
     inputs: tuple[_project_files._Input, ...],
     directories: tuple[_project_assets._Directory, ...],
 ) -> None:
-    """Check that every captured source is still the file that was read."""
+    """Check that every file copied from disk is still the file that was read.
+
+    This guards one consistent copy during the save-as. Files that a model
+    writes are not checked: save-as writes the models (#103).
+    """
     _project_files.check(project.directory, inputs)
     _project_assets.check(directories)
-    if _companion(project.directory, project.base_name, ".kicad_pcb") != (
-        project.pcb_file
-    ):
-        raise SchematicConflictError(
-            "Source companion membership changed during save-as"
-        )
+
+
+def _keep_mode(modes: dict[Path, int], root: Path, source: Path) -> None:
+    """Record the mode of a model-written *source* when its file exists."""
+    value = _project_files.mode(root, source)
+    if value is not None:
+        modes[source] = value
 
 
 def _validate_layout(destination: Path, files: dict[Path, bytes], name: str) -> None:
@@ -176,16 +180,16 @@ def save_as(
         raise InvalidProjectError(
             "Relocation requires matching source root/project basenames"
         )
-    captured = {
-        project.project_file: _project_files.read(
-            project.directory, project.project_file, baseline=project._file._raw
-        )
-    }
+    # Files copied from disk; a model-written file only lends its mode.
+    captured: dict[Path, _project_files._Input] = {}
+    modes: dict[Path, int] = {}
     frozen = {document.path: document.to_bytes() for document in documents}
-    for document in documents:
-        captured[document.path] = _project_files.read(
-            project.directory, document.path, baseline=document._fingerprint
-        )
+    for source in (
+        project.project_file,
+        *(document.path for document in documents),
+        *(() if project.pcb_file is None else (project.pcb_file,)),
+    ):
+        _keep_mode(modes, project.directory, source)
     targets = {
         document.path: destination
         / (
@@ -214,9 +218,6 @@ def save_as(
     )
     if project.pcb_file is not None:
         assert project._pcb_baseline is not None
-        captured[project.pcb_file] = _project_files.read(
-            project.directory, project.pcb_file, baseline=project._pcb_baseline
-        )
         targets[project.pcb_file] = destination / f"{name}.kicad_pcb"
         outputs[targets[project.pcb_file]] = _project_identity.pcb(
             project._pcb_baseline,
@@ -228,7 +229,7 @@ def save_as(
             root_uuid=root_uuid or "",
         )
     directories = _project_assets.collect(
-        project, destination, name, documents, captured, outputs, targets
+        project, destination, name, documents, captured, modes, outputs, targets
     )
     _validate_layout(destination, outputs, name)
     inputs = tuple(captured.values())
@@ -269,7 +270,7 @@ def save_as(
                 mode=(
                     stat.S_IMODE(captured[source].info.st_mode)
                     if source in captured
-                    else _NEW_FILE_MODE
+                    else modes.get(source, _NEW_FILE_MODE)
                 ),
                 unsupported_error=InvalidProjectError,
             )

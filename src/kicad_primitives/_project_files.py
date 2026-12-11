@@ -17,14 +17,38 @@ class _Input:
     info: os.stat_result
 
 
-def read(
-    root: Path, path: Path, *, baseline: _symbol_persist.Baseline | None = None
-) -> _Input:
-    """Capture one contained regular source without requiring overwrite permissions."""
+def _contained(root: Path, path: Path) -> None:
+    """Refuse a source outside *root* or behind a link."""
     if not path.is_relative_to(root) or path.resolve() != path:
         raise InvalidProjectError(
             f"Relocation requires contained non-symlink sources: {path}"
         )
+
+
+def mode(root: Path, path: Path) -> int | None:
+    """The permission bits of a source that a model writes; ``None`` if absent.
+
+    Save-as writes such a file from its model, so its content is not read
+    and not compared with the load (#103). Only the layout rules apply: a
+    present source must be a contained, non-symlink, regular file.
+    """
+    _contained(root, path)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise InvalidProjectError(f"Relocation source is not a regular file: {path}")
+    return stat.S_IMODE(info.st_mode)
+
+
+def read(root: Path, path: Path, *, baseline: bytes | None = None) -> _Input:
+    """Capture one contained regular source without requiring overwrite permissions.
+
+    With *baseline*, refuse content that differs from it (the recheck of a
+    file copied from disk during one save-as).
+    """
+    _contained(root, path)
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise InvalidProjectError(f"Relocation source is not a regular file: {path}")
@@ -35,7 +59,7 @@ def read(
         path.lstat()
     ):
         raise SchematicConflictError(f"Relocation source changed during read: {path}")
-    if baseline is not None and not _symbol_persist._matches(baseline, raw):
+    if baseline is not None and raw != baseline:
         raise SchematicConflictError(f"Relocation source changed since capture: {path}")
     return _Input(path, raw, info)
 

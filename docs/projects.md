@@ -208,7 +208,7 @@ A table model that is not saved yet goes into the copy with its pending rows. A 
 It copies every other project-local file from disk with the same relative layout.
 It rewrites local references and this project's identity, including this project's instance `(project ...)` entries.
 Other projects' entries stay unchanged. External references stay external and are not copied.
-URIs resolve with the model's path variables: the project's own before `root.add(project)`, the root's and the project's after it. A project with no root has no global path variables, so a reference through a global variable (other than KiCad's standard `KICADn_SYMBOL_DIR`, `KICADn_FOOTPRINT_DIR`, and `KICADn_3DMODEL_DIR`, which stay external) is unresolved, and save-as refuses it. Add the project to a root first.
+URIs resolve with the model's path variables: the project's own before `root.add(project)`, the root's and the project's after it. A URI with a variable that the model does not define (for example `${KICAD_USER_LIB}` in a project with no root) is outside the project: save-as keeps it unchanged and does not read or copy what it names (owner, #103). A project names its own files with a relative path or `${KIPRJMOD}`.
 After success, as KiCad's Save As opens the copy, the project points at the copy: its sheet files keep their identity and point at the copied files; its project tables are new models of the copied tables; `KIPRJMOD` and the base directory are the new directory, also in a root. `is_modified` is false.
 Library models that the project loaded stay as they are; they still model the original files. A nickname then resolves to the copy.
 A table model that left the project still models the original file.
@@ -227,10 +227,10 @@ UUIDs, library identifiers, references, and unrelated source are preserved.
 Mixed own and foreign paths within one instance group are unsupported.
 Known JSON members (`meta.filename`, the root `top_level_sheets` filename) change in place; other JSON bytes stay unchanged.
 The local context includes worksheets, simulator workbooks, rules and UI-state files, library tables, nested native tables, and native libraries.
-Unknown local plugins, nonempty design-block tables, unresolved variables, cycles, links, and local simulation or 3D dependencies fail before the destination is created.
+Unknown local plugins, nonempty design-block tables, remote table includes, cycles, links, and local simulation or 3D dependencies fail before the destination is created.
 
-Every captured source is checked again before each write, and every output is checked before the rebind.
-A sheet file or a table model whose file changed on disk since the load raises `SchematicConflictError` before the destination is created.
+Save-as writes the project file, the sheet files, the project tables, the loaded nested tables, and the board from the models. It makes no "changed on disk" check on them, as KiCad makes none (owner, #103): when one of these files changed on disk since the load, the copy gets the model's content. Call `changed_on_disk()` on the models first when you want the check.
+Each file that save-as copies from disk is checked again before each write, so the copy is consistent; a change during the save-as raises `SchematicConflictError`. Every output is checked before the rebind.
 A late I/O failure can leave an incomplete destination. The exception names it; the package never deletes it.
 On failure, the original binding and pending edits stay.
 
@@ -314,7 +314,7 @@ When a real model lands, its class moves to the module of its area.
 - `FileKindNotImplementedError` (an `OperationNotImplementedError`): `load` or `empty` on a placeholder.
 - `ProjectBackupError` (an `OSError`): unsafe backup destination, member, or archive.
 - `SchematicSaveError`: `save()` did not write every sheet file.
-- `SchematicConflictError`: save-as found a source that changed on disk since the load.
+- `SchematicConflictError`: a file that save-as copies from disk changed during the save-as, or an output changed before the rebind.
 - `ValueError`: `Project.begin` with a table of the wrong kind or in another model, two sheet files for one path, or a sheet file outside the hierarchy; an invalid `size_limit_bytes`.
 - Ordinary `OSError` subclasses apply to underlying filesystem failures.
 

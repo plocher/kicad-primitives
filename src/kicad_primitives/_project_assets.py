@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -82,23 +81,25 @@ def collect(
     name: str,
     documents: tuple[SheetFile, ...],
     captured: dict[Path, _project_files._Input],
+    modes: dict[Path, int],
     outputs: dict[Path, bytes],
     targets: dict[Path, Path],
 ) -> tuple[_Directory, ...]:
     """Preserve only understood local dependencies, or reject before publication.
 
     Path variables are the model's (owner, #93): the project's own before
-    ``KiCad.add``, the root's and the project's after it. A table that has a
-    loaded model (the project tables, and loaded project-local nested
-    tables) is written from the model's pending content; other files are
-    copied from disk.
+    ``KiCad.add``, the root's and the project's after it. A URI with a
+    variable that the model does not define is external and stays
+    unchanged (#103). A table that has a loaded model (the project tables,
+    and loaded project-local nested tables) is written from the model's
+    pending content, with no changed-on-disk check (#103), and its mode
+    goes into *modes*; other files are copied from disk into *captured*.
     """
     library_tables = project._library_tables()
     variables: dict[str, str] | None = None
     directories: list[_Directory] = []
     active: set[Path] = set()
     done: set[Path] = set()
-    standard = re.compile(r"KICAD\d+_(?:SYMBOL_DIR|FOOTPRINT_DIR|3DMODEL_DIR)")
 
     def maps() -> tuple[dict[str, str], dict[str, str]]:
         nonlocal variables
@@ -124,14 +125,10 @@ def collect(
                     "Context-dependent remote dependency cannot be relocated"
                 )
             return None
-        missing = tables._URI_VARIABLE_PATTERN.findall(expanded)
-        if missing:
-            if all(
-                standard.fullmatch(key) and key not in project.text_variables
-                for key in missing
-            ):
-                return None
-            raise InvalidProjectError("Unresolved relocation path variable")
+        if tables._URI_VARIABLE_PATTERN.search(expanded):
+            # A variable the model does not define means "not local": a
+            # project names its own files by relative path or KIPRJMOD.
+            return None
         if "$(" in expanded or not expanded:
             raise InvalidProjectError("Unsupported local dependency path expression")
         raw_path = Path(expanded).expanduser()
@@ -186,8 +183,7 @@ def collect(
             outputs.setdefault(mapped, captured[source].raw)
         return mapped
 
-    def validate_native(source: Path) -> None:
-        raw = captured[source].raw
+    def validate_native(source: Path, raw: bytes) -> None:
         if source.suffix == ".kicad_sym":
             _symbol_parse.read_source(raw)
         roots = parse(raw.decode("utf-8")).roots()
@@ -215,7 +211,7 @@ def collect(
             if source.suffix != ".kicad_sym":
                 raise InvalidProjectError("Expected a local native symbol-library file")
             target = add(source)
-            validate_native(source)
+            validate_native(source, captured[source].raw)
             return target
         if source.suffix != ".pretty":
             raise InvalidProjectError("Expected a local native .pretty library")
@@ -223,7 +219,7 @@ def collect(
         directories.append(_Directory(source, members))
         for member in members:
             add(member)
-            validate_native(member)
+            validate_native(member, captured[member].raw)
         return destination / source.relative_to(project.directory)
 
     def table(source: Path, kind: tables.LibraryType) -> Path:
@@ -236,12 +232,10 @@ def collect(
         model = library_tables.known(source, kind) if local else None
         if model is not None:
             # An owned document: its pending content goes into the copy.
-            if model.changed_on_disk():
-                raise SchematicConflictError(
-                    f"Relocation source changed since load: {source}"
-                )
-            on_disk = source.exists() or source.is_symlink()
-            target = add(source, capture=on_disk)
+            target = add(source, capture=False)
+            mode = _project_files.mode(project.directory, source)
+            if mode is not None:
+                modes[source] = mode
             raw = model.to_bytes()
         elif local:
             target = add(source)
@@ -271,7 +265,11 @@ def collect(
             uri = values["uri"]
             resolved = resolve(uri)
             if resolved is None:
-                if values["type"] == "Table":
+                # An external include stays unchanged and is not read; only a
+                # remote (URL) include is refused.
+                if values["type"] == "Table" and "://" in tables._expand_library_uri(
+                    uri, maps()[0]
+                ):
                     raise InvalidProjectError(
                         "Unresolvable remote table includes are unsupported"
                     )
@@ -380,5 +378,6 @@ def collect(
                         "Local/context-dependent simulation libraries are unsupported"
                     )
     if project.pcb_file is not None:
-        validate_native(project.pcb_file)
+        assert project._pcb_baseline is not None
+        validate_native(project.pcb_file, project._pcb_baseline)
     return tuple(directories)
