@@ -8,7 +8,7 @@ Stand-alone Python package for reading, editing, and writing KiCad **10** projec
 | **Import** | `kicad_primitives` |
 | **License** | MIT |
 | **Python** | 3.11+ |
-| **Status** | Pre-alpha (`0.0.0` informational); symbols, projects, schematic attribute edits, library tables, and netlist exchange implemented |
+| **Status** | Pre-alpha (`0.0.0` informational); symbols, projects, schematic attribute edits, library tables, netlist exchange, and PCB read, DRC, and fab exports implemented |
 | **Production dependency** | Not before `1.0.0` on public PyPI ([ADR 0005](docs/adr/0005-distribution-and-versioning.md)) |
 
 Identity is canonical in [`docs/PACKAGE_IDENTITY.md`](docs/PACKAGE_IDENTITY.md), [ADR 0001](docs/adr/0001-package-identity.md), and its [ADR 0003 amendment](docs/adr/0003-source-preserving-parser-and-writes.md).
@@ -29,6 +29,7 @@ Dependency rules are in [ADR 0005](docs/adr/0005-distribution-and-versioning.md)
 - [Settings](docs/settings.md) — find the KiCad configuration directory and load `kicad_common.json` path variables and `auto_backup`
 - [Library tables](docs/tables.md) — one table file per model, discovery under explicit roots, portable URIs, and localized writes
 - [The KiCad root](docs/kicad.md) — `KiCad.begin` / `KiCad.load`, `root.add(project)`, and library collections with project tables over global tables
+- [PCBs](docs/pcbs.md) — the level-0 `Board` read model, `Project.drc()`, and gerber and drill exports
 - [Connectivity and netlist exchange](docs/netlist.md) — `Project.netlist()` on pending source; parse kicadsexpr `.net` files; obtain/export via private `kicad-cli`
 - [`CONTEXT.md`](CONTEXT.md) — capability and release terminology
 - [`docs/kicad-services-survey-2026-10-12.md`](docs/kicad-services-survey-2026-10-12.md) — founding survey
@@ -86,8 +87,9 @@ Implemented services today:
 - `kicad_primitives.settings` / `kicad_primitives.kicad` — the configuration-directory pieces (level 0), the KiCad version and config directory (level 1), and the read-only `Settings` model of `kicad_common.json` ([usage](docs/settings.md)).
 - `kicad_primitives.tables` — one table file per `LibraryTable` with localized row edits and `table.add`; pure `uri_to_path` / `path_to_uri`; `find_libraries` ([usage](docs/tables.md)).
 - `kicad_primitives.kicad.KiCad` — the level-1 root: `KiCad.begin` / `KiCad.load`, global tables with nested includes, `add(project)` / `load_project(ref)` with project tables over global tables, and `symbol_libraries` / `footprint_libraries` by nickname or path ([usage](docs/kicad.md)).
+- `kicad_primitives.pcbs.Board` — one `.kicad_pcb` file: placed footprints, pads, title block, and origins; project-owned `Project.drc()`, `export_gerbers()`, and `export_drill()` through private `kicad-cli` ([usage](docs/pcbs.md)).
 - `kicad_primitives.netlist` — kicadsexpr netlist **exchange** parse and obtain/export; project-owned obtain is `Project.netlist()` ([usage](docs/netlist.md)).
-PCB document models and the remaining TOC areas are not implemented yet. Live connectivity and pin-to-pin trace without an export are deferred past 1.0.
+Board editing and the remaining TOC areas are not implemented yet. Live connectivity and pin-to-pin trace without an export are deferred past 1.0.
 PCB editing follows the same high-level patterns as schematic and library editing.
 Exposed unimplemented operations must fail explicitly before making changes.
 

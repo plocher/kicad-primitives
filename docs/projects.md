@@ -11,16 +11,16 @@ A project has no close, no `discard()`, no `on_close`, and no `with`. A client t
 `project.backup()` archives the files on disk now. `project.save_as()` writes a copy and rebinds to it.
 None of these operations runs KiCad, checks a lock, or verifies connectivity. Those are client choices.
 `Project.erc()`, `Project.netlist()`, and `Project.export_svgs()` work on pending content without saving it.
-PCB editing models remain unsupported. Library tables: [tables.md](tables.md). Configuration and `kicad_common.json`: [settings.md](settings.md).
+The board is a level-0 `Board` model, and DRC and the gerber and drill exports are project operations: [pcbs.md](pcbs.md). Board editing remains unsupported. Library tables: [tables.md](tables.md). Configuration and `kicad_common.json`: [settings.md](settings.md).
 `kicad_primitives.projects.ProjectFile` is the level-0 model of one `.kicad_pro` file ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D3).
 The package remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** `Project.load(ref)`; `Project.begin(project_file, sheets, symbol_table, footprint_table, *, board=None)`; root sheet files from `top_level_sheets`; read-only `text_variables`; the `Schematic`; `symbol_table`, `footprint_table`, `symbol_tables`, `footprint_tables`, `symbol_libraries`, and `footprint_libraries`; `save()` and `is_modified`; `backup()`; `save_as()`; lock queries; pending-snapshot `erc()`, `netlist()`, and `export_svgs()`. Level 0: `ProjectFile.load(path)` and `ProjectFile.empty(path)` with `path`, `top_level_sheets`, `text_variables`, and `data`.
+- **Supported:** `Project.load(ref)`; `Project.begin(project_file, sheets, symbol_table, footprint_table, *, board=None)`; root sheet files from `top_level_sheets`; read-only `text_variables`; the `Schematic`; `symbol_table`, `footprint_table`, `symbol_tables`, `footprint_tables`, `symbol_libraries`, and `footprint_libraries`; `save()` and `is_modified`; `backup()`; `save_as()`; lock queries; pending-snapshot `erc()`, `netlist()`, and `export_svgs()`; `board`, `drc()`, `export_gerbers()`, and `export_drill()` ([pcbs.md](pcbs.md)). Level 0: `ProjectFile.load(path)` and `ProjectFile.empty(path)` with `path`, `top_level_sheets`, `text_variables`, and `data`.
 - **Defined, explicit failure:** no or several `*.kicad_pro` files; a missing root or child sheet file; parts that `begin` cannot join; save-as outside the bounded relocation profile. The file kinds with no loader yet raise `FileKindNotImplementedError` (see [File kinds with no loader yet](#file-kinds-with-no-loader-yet)).
 - **Defined, explicit failure (level 0):** `ProjectFile.save()` and `ProjectFile.save_as(path)` exist and raise `OperationNotImplementedError` before they touch the disk (owner, 2026-12-08). `ProjectFile` has no edit operations yet; `Project.save_as()` rewrites the project file bytes itself.
-- **1.0 work in progress:** the project lock, `open()` and `close()` ([#94](https://github.com/plocher/kicad-primitives/issues/94)); PCB document reads, DRC reports, and Gerber/drill export ([#34](https://github.com/plocher/kicad-primitives/issues/34)). Until #34 the board has no model: the project keeps its bytes.
+- **1.0 work in progress:** the project lock, `open()` and `close()` ([#94](https://github.com/plocher/kicad-primitives/issues/94)).
 - **Deferred:** sheet instances and per-instance data ([#79](https://github.com/plocher/kicad-primitives/issues/79)); `.kicad_pro` settings editing; variants; Git `.history` interoperability ([#58–60](https://github.com/plocher/kicad-primitives/issues/58)); PCB editing.
 
 ## Load a project
@@ -34,6 +34,7 @@ project = Project.load("/path/to/board/board.kicad_sch")   # or any file in it
 print(project.directory, project.project_file, project.base_name)
 print(project.root_sheet_files)  # from top_level_sheets, else <name>.kicad_sch
 print(project.pcb_file)          # <name>.kicad_pcb, or None
+print(project.board)             # the Board model, or None
 ```
 
 A project reference is a directory or the path of any file in a directory.
@@ -49,7 +50,7 @@ A missing root sheet file raises `InvalidProjectError`. Autosave files are never
 1. It loads the project file with `ProjectFile.load`. Malformed project JSON raises `InvalidProjectError`.
 2. It walks the sheet hierarchy from the root sheet files and loads each sheet file once with `SheetFile.load`. Each `Sheetfile` resolves relative to its parent sheet file's directory. A file that several sheet symbols use loads once.
 3. It loads the project `sym-lib-table` and `fp-lib-table` with `LibraryTable.load`. A table that does not exist is an empty model (`LibraryTable.empty`); nothing is created on disk.
-4. It reads the board `<name>.kicad_pcb` when it exists.
+4. It loads the board `<name>.kicad_pcb` as a `Board` when the file exists. An invalid board fails the load.
 5. It calls `Project.begin` with these parts.
 
 A missing or unparsable child sheet file raises `InvalidSchematicError`. KiCad instead shows a missing child as an empty sheet and reports an error; the package refuses, so that a later save cannot create a file the client did not ask for.
@@ -59,6 +60,7 @@ Every call makes a new, independent model: two loads of one project are two mode
 ## Begin a project from loaded parts
 
 ```python
+from kicad_primitives.pcbs import Board
 from kicad_primitives.projects import Project, ProjectFile
 from kicad_primitives.schematics import SheetFile
 from kicad_primitives.tables import LibraryTable
@@ -70,7 +72,7 @@ project = Project.begin(
     sheets,
     LibraryTable.load(directory / "sym-lib-table"),
     LibraryTable.empty(directory / "fp-lib-table", "footprint"),
-    board=(directory / "board.kicad_pcb").read_bytes(),   # or None
+    board=Board.load(directory / "board.kicad_pcb"),   # or None
 )
 ```
 
@@ -79,7 +81,7 @@ project = Project.begin(
 - The project directory is the directory of `project_file`.
 - `sheets` are the sheet files of the hierarchy, each once. Every root sheet file and every sheet file that the hierarchy reaches must be given. A given sheet file that the hierarchy does not reach, and two sheet files for one path, raise `ValueError`. A missing root raises `InvalidProjectError`; a missing child raises `InvalidSchematicError`.
 - `symbol_table` and `footprint_table` are the project's `sym-lib-table` and `fp-lib-table` models. A table of the wrong kind, or a table that is already in another project or root, raises `ValueError`.
-- `board` is the content of `<name>.kicad_pcb`, or `None`. The board has no model until the PCB work (#34); `save_as()` uses these bytes.
+- `board` is the `Board` model of `<name>.kicad_pcb` in the project directory, or `None`. A board at another path raises `ValueError`; a value that is not a `Board` raises `TypeError`. `save_as()` writes the board model's bytes and rebinds the same model to the copy.
 - A refused `begin` leaves the parts free for another `begin`.
 
 ## Libraries through the project
@@ -273,7 +275,6 @@ and [wildcards_and_files_ext.cpp:126–127](https://github.com/KiCad/kicad-sourc
 Every KiCad file kind has a loader or a placeholder ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D3).
 `kicad_primitives.placeholders` holds the placeholders:
 
-- `Board`: `.kicad_pcb`, until the PCB work (#34). `Project.pcb_file` names the file, and the project keeps its bytes (`Project.begin(..., board=...)`).
 - `DrawingSheet`: `.kicad_wks`.
 - `DesignRules`: `.kicad_dru`.
 - `ProjectLocalSettings`: `.kicad_prl`.
@@ -281,21 +282,21 @@ Every KiCad file kind has a loader or a placeholder ([ADR 0010](adr/0010-load-sa
 - `DesignBlockLibraryTable`: `design-block-lib-table`.
 
 ```python
-from kicad_primitives.placeholders import Board, FileKindNotImplementedError
+from kicad_primitives.placeholders import DrawingSheet, FileKindNotImplementedError
 
 try:
-    Board.load("/path/to/board/board.kicad_pcb")
+    DrawingSheet.load("/path/to/board/page.kicad_wks")
 except FileKindNotImplementedError as exc:
     print(exc)
 ```
 
 `load(path)` and `empty(path)` on each placeholder raise `FileKindNotImplementedError` before they touch the disk. It is a subclass of `OperationNotImplementedError`, which is a `NotImplementedError`.
-When a real model lands, its class moves to the module of its area.
+When a real model lands, its class moves to the module of its area. The board moved to `kicad_primitives.pcbs` ([pcbs.md](pcbs.md)).
 
 ## Limits
 
 - Attribute edits belong to placed symbols, not project-level workflows.
-- PCB document models remain unsupported.
+- Board editing remains unsupported ([pcbs.md](pcbs.md)).
 - Sheet instances and per-instance data are #79 work.
 - A root holds one project, as KiCad has one active project. To work with two projects at once, use two roots ([kicad.md](kicad.md#add-a-project)).
 - No project lock yet: `open()` and `close()` are #94.
