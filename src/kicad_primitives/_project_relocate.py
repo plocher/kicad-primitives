@@ -216,11 +216,12 @@ def save_as(
     outputs[targets[project.project_file]] = _project_metadata(
         project._file._raw, project=project, name=name, root_uuid=root_uuid
     )
-    if project.pcb_file is not None:
-        assert project._pcb_baseline is not None
-        targets[project.pcb_file] = destination / f"{name}.kicad_pcb"
-        outputs[targets[project.pcb_file]] = _project_identity.pcb(
-            project._pcb_baseline,
+    # The board is written from its model, like the documents (#103).
+    board = project.board
+    if board is not None:
+        targets[board.path] = destination / f"{name}.kicad_pcb"
+        outputs[targets[board.path]] = _project_identity.pcb(
+            board.to_bytes(),
             documents=documents,
             owned_paths=owned_paths,
             source_directory=project.directory,
@@ -286,7 +287,6 @@ def save_as(
                 if target.exists()
                 else LibraryTable.empty(target, model.library_type)
             )
-        old_pcb = project.pcb_file
         for document in documents:
             source = document.path
             updated = projections[source]
@@ -301,8 +301,9 @@ def save_as(
         project._file = new_file
         project._schematic_file = destination / f"{name}.kicad_sch"
         project._root_files = (project._schematic_file,)
-        project._pcb_file = None if old_pcb is None else targets[old_pcb]
-        project._pcb_baseline = None if old_pcb is None else outputs[targets[old_pcb]]
+        if board is not None:
+            target = targets[board.path]
+            board._rebind(target, outputs[target], installed[target])
         project._schematic._rebind(project._root_files, documents)
         project._rebind_tables(*new_tables)
     except Exception as exc:

@@ -5,7 +5,9 @@
 project file, the sheet files, the project library tables, and the board.
 Schematic *content* is read through :meth:`Project.schematic`, which returns
 the whole :class:`~kicad_primitives.schematics.Schematic` (ADR 0002
-ownership, ADR 0011). PCB document models remain later work.
+ownership, ADR 0011). The board is a level-0
+:class:`~kicad_primitives.pcbs.Board` reached through :attr:`Project.board`;
+DRC and the fab exports are project operations (#34).
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ if TYPE_CHECKING:
     from ._erc_types import ErcReport
     from ._svg_types import SchematicSvgExport
     from .netlist import Netlist
+    from .pcbs import Board
     from .schematics import Schematic, SheetFile
 
 __all__ = [
@@ -157,7 +160,7 @@ class Project:
     """A KiCad project as a level-1 model: an association of loaded files.
 
     The parts are the project file, the sheet files, the project symbol and
-    footprint tables, and the board bytes (ADR 0010 D4). Make one with
+    footprint tables, and the board (ADR 0010 D4). Make one with
     :meth:`begin` (joins loaded parts, loads no files) or :meth:`load`
     (loads the parts, then calls :meth:`begin`). A project works alone and
     resolves only its own tables; after ``KiCad.add(project)`` its tables
@@ -172,7 +175,7 @@ class Project:
         roots: tuple[Path, ...],
         symbol_table: LibraryTable,
         footprint_table: LibraryTable,
-        board: bytes | None,
+        board: Board | None,
         *,
         _key: object,
     ) -> None:
@@ -183,10 +186,7 @@ class Project:
         self._schematic = schematic
         self._root_files = roots
         self._schematic_file = roots[0]
-        self._pcb_file = (
-            None if board is None else self._directory / f"{self.base_name}.kicad_pcb"
-        )
-        self._pcb_baseline = board
+        self._board = board
         self._symbol_table = symbol_table
         self._footprint_table = footprint_table
         self._symbols = SymbolLibraries(lambda: _table_set_of(self._symbol_table))
@@ -202,7 +202,7 @@ class Project:
         symbol_table: LibraryTable,
         footprint_table: LibraryTable,
         *,
-        board: bytes | None = None,
+        board: Board | None = None,
     ) -> Project:
         """Join loaded parts into a project model; load no files.
 
@@ -213,9 +213,9 @@ class Project:
         that the hierarchy reaches must be given, and every given one must
         be reached. *symbol_table* and *footprint_table* are the project's
         ``sym-lib-table`` and ``fp-lib-table`` models (an empty model when a
-        file does not exist). *board* is the ``<name>.kicad_pcb`` content, or
-        ``None`` for a project with no board; the board has no model until
-        the PCB work (#34).
+        file does not exist). *board* is the
+        :class:`~kicad_primitives.pcbs.Board` model of ``<name>.kicad_pcb``
+        in the project directory, or ``None`` for a project with no board.
 
         The project resolves only its own tables until a root adds it.
 
@@ -227,9 +227,11 @@ class Project:
             UnsupportedSchematicOperationError: a cyclic hierarchy, or a
                 ``Sheetfile`` with a variable.
             ValueError: a table of the wrong kind, or already in another
-                model; two sheet files for one path; or a sheet file that
-                the hierarchy does not reach.
+                model; two sheet files for one path; a sheet file that
+                the hierarchy does not reach; or a board that is not
+                ``<name>.kicad_pcb`` in the project directory.
         """
+        from .pcbs import Board
         from .schematics import Schematic, SheetFile
 
         if not isinstance(project_file, ProjectFile):
@@ -239,8 +241,13 @@ class Project:
                 raise TypeError(f"{kind} table must be a LibraryTable")
             if table.library_type != kind:
                 raise ValueError(f"Expected a {kind} table: {table.path}")
-        if board is not None and not isinstance(board, bytes):
-            raise TypeError("board must be bytes or None")
+        if board is not None and not isinstance(board, Board):
+            raise TypeError("board must be a Board model or None")
+        directory = Path(os.path.normpath(project_file.path.parent))
+        if board is not None:
+            expected = directory / f"{project_file.path.stem}.kicad_pcb"
+            if Path(os.path.normpath(board.path)) != expected:
+                raise ValueError(f"The project board must be {expected}: {board.path}")
         given: dict[Path, SheetFile] = {}
         for sheet in sheets:
             if not isinstance(sheet, SheetFile):
@@ -248,7 +255,6 @@ class Project:
             key = Path(os.path.normpath(sheet.path))
             if given.setdefault(key, sheet) is not sheet:
                 raise ValueError(f"Two sheet files for one path: {key}")
-        directory = Path(os.path.normpath(project_file.path.parent))
         roots = _root_paths(directory, project_file)
         for root in roots:
             if root not in given:
@@ -287,7 +293,8 @@ class Project:
         exist. Each sheet file of the hierarchy loads once, with each
         ``Sheetfile`` relative to its parent sheet file's directory. The
         project ``sym-lib-table`` and ``fp-lib-table`` load, or are empty
-        models when absent. The board ``<name>.kicad_pcb`` is optional.
+        models when absent. The board ``<name>.kicad_pcb`` is optional; when
+        the file exists, it loads as a :class:`~kicad_primitives.pcbs.Board`.
         Every call makes a new, independent model.
 
         Raises:
@@ -297,7 +304,10 @@ class Project:
                 instead shows a missing child sheet as an empty sheet and
                 reports an error.
             InvalidLibraryTableError: a project table is not valid.
+            InvalidBoardError: the board file is not valid.
+            UnsupportedOperationError: the board file has a future format.
         """
+        from .pcbs import Board
         from .schematics import SheetFile
 
         location = Path(ref).expanduser().absolute()
@@ -337,7 +347,7 @@ class Project:
                 table = LibraryTable.empty(path, kind)
             tables[kind] = table
         pcb = directory / f"{project_file.path.stem}.kicad_pcb"
-        board = pcb.read_bytes() if pcb.is_file() else None
+        board = Board.load(pcb) if pcb.is_file() else None
         return cls.begin(
             project_file,
             sheets.values(),
@@ -534,7 +544,12 @@ class Project:
     @property
     def pcb_file(self) -> Path | None:
         """The board ``<name>.kicad_pcb`` when the project has one, else ``None``."""
-        return self._pcb_file
+        return None if self._board is None else self._board.path
+
+    @property
+    def board(self) -> Board | None:
+        """The project's :class:`~kicad_primitives.pcbs.Board`, joined in begin, or ``None``."""
+        return self._board
 
     @property
     def base_name(self) -> str:
@@ -611,8 +626,8 @@ class Project:
 
     def _lock_candidates(self) -> tuple[Path, ...]:
         sources = [self.project_file, *self._root_files]
-        if self._pcb_file is not None:
-            sources.append(self._pcb_file)
+        if self.pcb_file is not None:
+            sources.append(self.pcb_file)
         sources.extend(document.path for document in self._schematic.files)
         return tuple(dict.fromkeys(_native_lock_path(path) for path in sources))
 
