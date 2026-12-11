@@ -488,9 +488,10 @@ class Project:
 
         Write every owned document with its current unsaved content: the
         sheet files, and the project tables and the loaded project-local
-        nested tables (with local references rewritten). Copy every other
-        project-local file from disk with the same relative layout,
-        rewriting local references and this project's identity (including
+        nested tables (with local references rewritten). Copy from disk,
+        with the same relative layout, the project-local files that the
+        project refers to (see ``docs/projects.md``), rewriting local
+        references and this project's identity (including
         its instance ``(project ...)`` entries). External references stay
         external and are not copied; a URI with a path variable that the
         model does not define is external. Owned documents and the board
