@@ -5,6 +5,7 @@
 - Fix `Project.save_as()` policy (#103):
   - A table URI with a path variable that the model does not define (for example `${KICAD_USER_LIB}` in a project with no root) is outside the project and stays unchanged. Save-as no longer refuses it. An external `Table` include stays unchanged and is not read; only a remote (URL) include is refused.
   - Save-as makes no "changed on disk" check. It writes the loaded models (project file, sheet files, project tables, loaded nested tables, board) even when their files changed on disk since the load, as KiCad does. Call `changed_on_disk()` first for the check. Files copied from disk are still rechecked during the save-as.
+  - Docs: `docs/projects.md` said save-as copies every other project-local file. It copies only the local files that the project refers to; the page now says so.
   (`docs/projects.md`)
 
 - Move `Project` to the level-1 model of ADR 0010 D4: `Project.begin`, `Project.load`, and `root.add(project)` (#93). Breaking, pre-1.0:

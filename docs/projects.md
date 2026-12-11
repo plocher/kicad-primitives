@@ -205,7 +205,7 @@ assert project.schematic().files[0] is sheet
 
 `save_as(destination, name)` writes every owned document with its current unsaved content (ADR 0011 D8): the sheet files, the project tables, and the project-local nested tables that the project has loaded (owner, #93).
 A table model that is not saved yet goes into the copy with its pending rows. A table model of a file that does not exist, with no edits, writes nothing.
-It copies every other project-local file from disk with the same relative layout.
+It copies from disk, with the same relative layout, the project-local files that the project refers to: the `.kicad_prl` and `.kicad_dru`, the worksheet and simulator workbook named in the project file, the design-block table, and the libraries and nested tables reached through table rows with a local path. Other files in the project directory are not copied.
 It rewrites local references and this project's identity, including this project's instance `(project ...)` entries.
 Other projects' entries stay unchanged. External references stay external and are not copied.
 URIs resolve with the model's path variables: the project's own before `root.add(project)`, the root's and the project's after it. A URI with a variable that the model does not define (for example `${KICAD_USER_LIB}` in a project with no root) is outside the project: save-as keeps it unchanged and does not read or copy what it names (owner, #103). A project names its own files with a relative path or `${KIPRJMOD}`.
