@@ -34,6 +34,9 @@ from .kicad import (
 from .tables import InvalidLibraryTableError, LibraryTable, LibraryType
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from ._board_types import BoardExport, DrcReport
     from ._erc_types import ErcReport
     from ._svg_types import SchematicSvgExport
     from .netlist import Netlist
@@ -492,6 +495,94 @@ class Project:
         from ._schematic_svg import export_schematic_svgs
 
         return export_schematic_svgs(self, output_dir, kicad_cli=kicad_cli)
+
+    def drc(
+        self,
+        *,
+        schematic_parity: bool = False,
+        refill_zones: bool = False,
+        kicad_cli: str | PathLike[str] | None = None,
+    ) -> DrcReport:
+        """Run KiCad's DRC on the board model; save nothing.
+
+        Stage the board's ``to_bytes()`` beside the captured ``.kicad_pro``,
+        the ``<name>.kicad_dru`` from disk when present, and the model's
+        library tables (as :meth:`erc` does). With *schematic_parity*, also
+        stage the pending schematic hierarchy and ask KiCad for parity
+        findings. With *refill_zones*, KiCad refills zones in its staged
+        copy first. Return typed findings with snapshot provenance; a
+        nonzero exit or a malformed report is an exception, never a
+        finding. See ``docs/pcbs.md``.
+
+        Raises:
+            InvalidProjectError: the project has no board.
+            KicadCliNotFoundError: ``kicad-cli`` discovery failed.
+            DrcAcquisitionError: the library context cannot be staged, or
+                the backend fails, times out after 120 s, or writes no
+                valid DRC report.
+        """
+        from ._board_drc import acquire_drc
+
+        return acquire_drc(
+            self,
+            schematic_parity=schematic_parity,
+            refill_zones=refill_zones,
+            kicad_cli=kicad_cli,
+        )
+
+    def export_gerbers(
+        self,
+        output_dir: str | PathLike[str],
+        *,
+        layers: Sequence[str] | None = None,
+        protel_extensions: bool = True,
+        kicad_cli: str | PathLike[str] | None = None,
+    ) -> BoardExport:
+        """Write gerbers of the board model into a new directory; save nothing.
+
+        *layers* is a list of KiCad layer names (``F.Cu``, ``Edge.Cuts``,
+        ...); ``None`` is KiCad's default layer set. *protel_extensions*
+        ``False`` gives every file the ``.gbr`` extension. *output_dir*
+        follows the :meth:`export_svgs` rule: it must not exist, and its
+        parents must exist. See ``docs/pcbs.md``.
+
+        Raises:
+            ValueError: an empty or invalid *layers* list.
+            FileExistsError: *output_dir* exists.
+            FileNotFoundError: a parent of *output_dir* is missing.
+            InvalidProjectError: the project has no board.
+            KicadCliNotFoundError: ``kicad-cli`` discovery failed.
+            BoardExportError: the backend fails, times out after 120 s, or
+                writes no file. The output directory is not created.
+        """
+        from ._board_export import export_board, gerber_options
+
+        options = gerber_options(layers, protel_extensions)
+        return export_board(
+            self, output_dir, kind="gerbers", options=options, kicad_cli=kicad_cli
+        )
+
+    def export_drill(
+        self,
+        output_dir: str | PathLike[str],
+        *,
+        separate_plated: bool = False,
+        map_format: str | None = None,
+        kicad_cli: str | PathLike[str] | None = None,
+    ) -> BoardExport:
+        """Write Excellon drill files of the board model into a new directory.
+
+        *separate_plated* writes separate PTH and NPTH files. *map_format*
+        (``pdf``, ``gerberx2``, ``ps``, ``dxf``, or ``svg``) also writes a
+        drill map. The output rules and errors are those of
+        :meth:`export_gerbers`. See ``docs/pcbs.md``.
+        """
+        from ._board_export import drill_options, export_board
+
+        options = drill_options(separate_plated, map_format)
+        return export_board(
+            self, output_dir, kind="drill", options=options, kicad_cli=kicad_cli
+        )
 
     def save_as(self, new_path: str | PathLike[str], new_project_name: str) -> None:
         """Write the project to a new directory and name, then rebind to it.
