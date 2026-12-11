@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import subprocess
-from math import isfinite
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn, cast
+from typing import TYPE_CHECKING
 
 from lossless_sexpr import ListNode, parse
 
@@ -25,55 +23,17 @@ from ._erc_types import (
 )
 from ._kicad_cli import resolve_kicad_cli
 from ._pending_snapshot import capture_pending, staged_hierarchy
+from ._report_json import ReportReader
 
 if TYPE_CHECKING:
     from .projects import Project
     from .schematics import SheetFile
 
-
-def _object(value: object) -> dict[str, object]:
-    if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
-        raise ErcAcquisitionError("Expected an ERC JSON object")
-    return cast(dict[str, object], value)
-
-
-def _json_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ErcAcquisitionError(f"Ambiguous ERC JSON key: {key}")
-        result[key] = value
-    return result
-
-
-def _json_constant(value: str) -> NoReturn:
-    raise ErcAcquisitionError(f"Invalid ERC JSON constant: {value}")
-
-
-def _array(value: object) -> list[object]:
-    if not isinstance(value, list):
-        raise ErcAcquisitionError("Expected an ERC JSON array")
-    return cast(list[object], value)
-
-
-def _string(value: object) -> str:
-    if not isinstance(value, str):
-        raise ErcAcquisitionError("Expected an ERC JSON string")
-    return value
-
-
-def _number(value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ErcAcquisitionError("Expected finite numeric ERC coordinates")
-    try:
-        number = float(value)
-    except OverflowError as exc:
-        raise ErcAcquisitionError(
-            "ERC coordinate is outside finite numeric range"
-        ) from exc
-    if not isfinite(number):
-        raise ErcAcquisitionError("Expected finite numeric ERC coordinates")
-    return number
+_READER = ReportReader(ErcAcquisitionError, "ERC")
+_object = _READER.mapping
+_array = _READER.array
+_string = _READER.string
+_number = _READER.number
 
 
 def _item(value: object) -> ErcItem:
@@ -253,13 +213,8 @@ def acquire_erc(
                 f"ERC execution failed ({result.returncode}): {result.stderr or result.stdout}"
             )
         try:
-            payload = json.loads(
-                output.read_bytes(),
-                object_pairs_hook=_json_pairs,
-                parse_constant=_json_constant,
-            )
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise ErcAcquisitionError(
-                f"ERC report is missing or malformed: {exc}"
-            ) from exc
+            raw = output.read_bytes()
+        except OSError as exc:
+            raise ErcAcquisitionError(f"ERC report is missing: {exc}") from exc
+        payload = _READER.load(raw)
         return _report(payload, root, origins, snapshot, result.stdout, result.stderr)
