@@ -12,7 +12,6 @@ from unittest.mock import patch
 
 from kicad_primitives.footprints import Footprint
 from kicad_primitives.placeholders import (
-    Board,
     DesignBlockLibraryTable,
     DesignRules,
     DrawingSheet,
@@ -424,7 +423,6 @@ class PlaceholderTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             absent = Path(temp) / "absent"
             for kind, name in (
-                (Board, "board.kicad_pcb"),
                 (DrawingSheet, "page.kicad_wks"),
                 (DesignRules, "board.kicad_dru"),
                 (ProjectLocalSettings, "board.kicad_prl"),

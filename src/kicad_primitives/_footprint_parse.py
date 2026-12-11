@@ -141,6 +141,47 @@ def _pad_view(node: ListNode) -> Pad:
 
 
 @dataclass(frozen=True)
+class FootprintNode:
+    """The facts of one ``(footprint …)`` node, in a library file or on a board."""
+
+    name: str
+    description: str
+    tags: str
+    attributes: tuple[FootprintAttribute, ...]
+    footprint_type: str
+    flags: frozenset[str]
+    pads: tuple[Pad, ...]
+
+
+def read_footprint_node(node: ListNode) -> FootprintNode:
+    """Interpret one footprint node; the one footprint reader (ADR 0003).
+
+    ``Footprint`` and ``Board`` both use it, so a placed footprint and a
+    library footprint have one meaning for name, attributes, type, and pads.
+    """
+    descr = _one(node, "descr")
+    tags = _one(node, "tags")
+    attr = _one(node, "attr")
+    tokens = (
+        ()
+        if attr is None
+        else tuple(c.value for c in attr.children()[1:] if isinstance(c, AtomNode))
+    )
+    types = [t for t in tokens if t in _FOOTPRINT_TYPES]
+    if len(types) > 1:
+        raise InvalidFootprintError("attr: more than one footprint type")
+    return FootprintNode(
+        name=_atom(node, 1).value,
+        description="" if descr is None else _atom(descr, 1).value,
+        tags="" if tags is None else _atom(tags, 1).value,
+        attributes=tuple(_attribute_view(p) for p in node.child_lists("property")),
+        footprint_type=types[0] if types else "unspecified",
+        flags=frozenset(t for t in tokens if t not in _FOOTPRINT_TYPES),
+        pads=tuple(_pad_view(p) for p in node.child_lists("pad")),
+    )
+
+
+@dataclass(frozen=True)
 class ParsedFootprint:
     """Semantic view plus the parsed document it was read from."""
 
@@ -188,7 +229,6 @@ def read_source(raw: bytes) -> ParsedFootprint:
     ):
         raise InvalidFootprintError("Expected one footprint root")
     root = roots[0]
-    name = _atom(root, 1).value
     version_node = _one(root, "version")
     if version_node is None:
         version = 0
@@ -201,28 +241,18 @@ def read_source(raw: bytes) -> ParsedFootprint:
         raise UnsupportedOperationError(
             f"Unsupported future footprint format {version}"
         )
-    descr = _one(root, "descr")
-    tags = _one(root, "tags")
-    attr = _one(root, "attr")
-    tokens = (
-        ()
-        if attr is None
-        else tuple(c.value for c in attr.children()[1:] if isinstance(c, AtomNode))
-    )
-    types = [t for t in tokens if t in _FOOTPRINT_TYPES]
-    if len(types) > 1:
-        raise InvalidFootprintError("attr: more than one footprint type")
+    facts = read_footprint_node(root)
     return ParsedFootprint(
         document=document,
         root=root,
         version=version,
-        name=name,
-        description="" if descr is None else _atom(descr, 1).value,
-        tags="" if tags is None else _atom(tags, 1).value,
-        attributes=tuple(_attribute_view(p) for p in root.child_lists("property")),
-        footprint_type=types[0] if types else "unspecified",
-        flags=frozenset(t for t in tokens if t not in _FOOTPRINT_TYPES),
-        pads=tuple(_pad_view(p) for p in root.child_lists("pad")),
+        name=facts.name,
+        description=facts.description,
+        tags=facts.tags,
+        attributes=facts.attributes,
+        footprint_type=facts.footprint_type,
+        flags=facts.flags,
+        pads=facts.pads,
     )
 
 

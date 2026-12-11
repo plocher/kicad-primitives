@@ -12,7 +12,6 @@ from dataclasses import dataclass, field, fields
 from math import isfinite
 from os import PathLike
 from pathlib import Path
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
@@ -34,6 +33,7 @@ from ._svg_types import SchematicSvgError, SchematicSvgExport, SchematicSvgFile
 from ._symbol_parse import _leading_separator_start
 from ._symbol_persist import Fingerprint
 from ._symbol_types import _MANDATORY, _attribute_key
+from ._title_block import TitleBlock, read_title_block
 
 _FLAG_NAMES = frozenset(
     {"dnp", "in_bom", "on_board", "in_pos_files", "exclude_from_sim"}
@@ -139,17 +139,6 @@ class SchematicSaveError(SchematicError):
         )
         super().__init__(f"{message}: {detail}" if detail else message)
         self.results = results
-
-
-@dataclass(frozen=True)
-class TitleBlock:
-    """Title-block metadata from one schematic file."""
-
-    title: str = ""
-    revision: str = ""
-    date: str = ""
-    company: str = ""
-    comments: Mapping[int, str] = field(default_factory=lambda: MappingProxyType({}))
 
 
 @dataclass(frozen=True)
@@ -938,47 +927,7 @@ def _is_power_symbol(root: ListNode, symbol: PlacedSymbol) -> bool:
 
 
 def _title_block(root: ListNode) -> TitleBlock:
-    blocks = root.child_lists("title_block")
-    if not blocks:
-        return TitleBlock()
-    if len(blocks) > 1:
-        raise InvalidSchematicError("Expected at most one title_block")
-    block = blocks[0]
-    title = revision = date = company = ""
-    comments: dict[int, str] = {}
-    for child in block.child_lists():
-        head = child.head
-        if head == "comment":
-            if len(child.children()) < 3:
-                continue
-            index_atom = child.atom(1)
-            text_atom = child.atom(2)
-            if index_atom is None or text_atom is None:
-                continue
-            try:
-                index = int(index_atom.value)
-            except ValueError:
-                continue
-            if 1 <= index <= 9:
-                comments[index] = text_atom.value
-            continue
-        if head in {"title", "rev", "date", "company"} and len(child.children()) >= 2:
-            text = _atom(child, 1).value
-            if head == "title":
-                title = text
-            elif head == "rev":
-                revision = text
-            elif head == "date":
-                date = text
-            else:
-                company = text
-    return TitleBlock(
-        title=title,
-        revision=revision,
-        date=date,
-        company=company,
-        comments=MappingProxyType(comments),
-    )
+    return read_title_block(root, InvalidSchematicError)
 
 
 def _placed_symbol(node: ListNode, path: Path) -> PlacedSymbol | None:
