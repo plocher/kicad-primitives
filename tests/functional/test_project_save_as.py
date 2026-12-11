@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 from kicad_primitives.kicad import KiCad
 from kicad_primitives.projects import InvalidProjectError, Project
-from kicad_primitives.schematics import SchematicConflictError
 from kicad_primitives.settings import Settings
 from kicad_primitives.tables import LibraryTable
 
@@ -391,6 +390,45 @@ class ProjectSaveAsTests(SaveAsCase):
         self.assertEqual(self.sch.read_bytes(), raw)
         self.assertFalse(self.destination.exists())
 
+    def test_sheet_project_and_board_changed_on_disk_are_written_from_the_models(
+        self,
+    ) -> None:
+        # Level 1 makes no changed-on-disk check (#103): the models win.
+        child = self.hierarchy()
+        board = self.source / "Old.kicad_pcb"
+        board.write_bytes(b"(kicad_pcb (version 20260206) (generator pcbnew))\n")
+        project = Project.load(self.pro)
+        root, sub = project.schematic().files
+        root.symbol("R1").set_attribute("Value", "22K")
+        expected_child = sub.to_bytes()
+        self.sch.write_bytes(_SOURCE.replace(b'"10K"', b'"1M"'))
+        child.write_bytes(child.read_bytes() + b"\n")
+        self.pro.write_bytes(_JSON.replace(b'"version": 1', b'"version": 2'))
+        board.write_bytes(b"(kicad_pcb (version 20260206) (generator other))\n")
+        project.save_as(self.destination, "New")
+        self.assertIn(b'"22K"', (self.destination / "New.kicad_sch").read_bytes())
+        self.assertEqual(
+            (self.destination / "sub/child.kicad_sch").read_bytes(),
+            expected_child.replace(b'(project "Old"', b'(project "New"'),
+        )
+        self.assertIn(
+            b'"version": 1', (self.destination / "New.kicad_pro").read_bytes()
+        )
+        self.assertIn(b"pcbnew", (self.destination / "New.kicad_pcb").read_bytes())
+        self.assertEqual(project.directory, self.destination)
+
+    def test_a_board_removed_on_disk_since_load_is_written_from_its_bytes(
+        self,
+    ) -> None:
+        board = self.source / "Old.kicad_pcb"
+        raw = b"(kicad_pcb (version 20260206) (generator pcbnew))\n"
+        board.write_bytes(raw)
+        project = Project.load(self.pro)
+        board.unlink()
+        project.save_as(self.destination, "New")
+        self.assertEqual((self.destination / "New.kicad_pcb").read_bytes(), raw)
+        self.assertEqual(project.pcb_file, self.destination / "New.kicad_pcb")
+
     def test_late_io_failure_retains_original_identity_pending_edits_and_partial_destination(
         self,
     ) -> None:
@@ -527,17 +565,35 @@ class SaveAsTableModelTests(SaveAsCase):
             self.destination / "libs/More.kicad_sym",
         )
 
-    def test_a_table_changed_on_disk_since_load_is_refused_before_writing(
+    def test_a_table_changed_on_disk_since_load_is_written_from_its_model(
         self,
     ) -> None:
+        # Level 1 makes no changed-on-disk check (#103); KiCad makes none.
         table = self.source / "sym-lib-table"
         table.write_text("(sym_lib_table (version 7))\n", encoding="utf-8")
         project = Project.load(self.pro)
+        loaded = project.symbol_table.to_bytes()
         table.write_text("(sym_lib_table (version 7)) \n", encoding="utf-8")
-        with self.assertRaises(SchematicConflictError):
-            project.save_as(self.destination, "New")
-        self.assertFalse(self.destination.exists())
-        self.assertEqual(project.directory, self.source)
+        project.save_as(self.destination, "New")
+        self.assertEqual((self.destination / "sym-lib-table").read_bytes(), loaded)
+        self.assertEqual(project.directory, self.destination)
+
+    def test_an_unknown_variable_uri_is_external_and_kept_unchanged(self) -> None:
+        # A rootless project defines no KICAD_USER_LIB: "not local" (#103).
+        raw = (
+            b'(sym_lib_table (version 7)\n  (lib (name "User") (type "KiCad")'
+            b' (uri "${KICAD_USER_LIB}/User.kicad_sym") (options "") (descr ""))\n'
+            b'  (lib (name "More") (type "Table")'
+            b' (uri "${KICAD_USER_LIB}/sym-lib-table") (options "") (descr "")))\n'
+        )
+        (self.source / "sym-lib-table").write_bytes(raw)
+        project = Project.load(self.pro)
+        project.save_as(self.destination, "New")
+        self.assertEqual((self.destination / "sym-lib-table").read_bytes(), raw)
+        self.assertEqual(
+            {p.name for p in self.destination.iterdir()},
+            {"New.kicad_pro", "New.kicad_sch", "sym-lib-table"},
+        )
 
     def test_a_project_in_a_root_moves_its_layer_to_the_copy(self) -> None:
         config = self.root / "config"
