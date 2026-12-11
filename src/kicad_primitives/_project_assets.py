@@ -377,7 +377,6 @@ def collect(
                     raise InvalidProjectError(
                         "Local/context-dependent simulation libraries are unsupported"
                     )
-    if project.pcb_file is not None:
-        assert project._pcb_baseline is not None
-        validate_native(project.pcb_file, project._pcb_baseline)
+    if project.board is not None:
+        validate_native(project.board.path, project.board.to_bytes())
     return tuple(directories)

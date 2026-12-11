@@ -19,6 +19,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from kicad_primitives.kicad import KiCad
+from kicad_primitives.pcbs import Board
 from kicad_primitives.projects import InvalidProjectError, Project, ProjectFile
 from kicad_primitives.schematics import (
     InvalidSchematicError,
@@ -185,7 +186,9 @@ class ProjectLoadTests(WorkedExampleCase):
     def test_load_reads_the_parts_and_absent_tables_are_empty_models(self) -> None:
         (self.project_dir / "sym-lib-table").unlink()
         (self.project_dir / "fp-lib-table").unlink()
-        (self.project_dir / "SPCoast.kicad_pcb").write_text("(kicad_pcb)")
+        (self.project_dir / "SPCoast.kicad_pcb").write_text(
+            "(kicad_pcb (version 20260206))"
+        )
         project = Project.load(self.project_dir)
         self.assertEqual(project.symbol_table.entries, ())
         self.assertEqual(project.symbol_table.path, self.project_dir / "sym-lib-table")
@@ -218,10 +221,12 @@ class ProjectBeginTests(WorkedExampleCase):
 
     def test_begin_joins_the_given_objects_and_loads_no_files(self) -> None:
         project_file, sheets, symbols, footprints = self.parts()
+        board = Board.empty(self.project_dir / "SPCoast.kicad_pcb")
         with patch("pathlib.Path.read_bytes", side_effect=AssertionError("load")):
             project = Project.begin(
-                project_file, sheets, symbols, footprints, board=b"(kicad_pcb)"
+                project_file, sheets, symbols, footprints, board=board
             )
+        self.assertIs(project.board, board)
         self.assertEqual(project.schematic().files, tuple(sheets))
         self.assertIs(project.symbol_table, symbols)
         self.assertIs(project.footprint_table, footprints)
@@ -246,7 +251,10 @@ class ProjectBeginTests(WorkedExampleCase):
         with self.assertRaises(TypeError):
             Project.begin(project_file, [Path("x")], symbols, footprints)  # type: ignore[list-item]
         with self.assertRaises(TypeError):
-            Project.begin(project_file, sheets, symbols, footprints, board="x")  # type: ignore[arg-type]
+            Project.begin(project_file, sheets, symbols, footprints, board=b"x")  # type: ignore[arg-type]
+        elsewhere = Board.empty(self.project_dir / "other.kicad_pcb")
+        with self.assertRaises(ValueError):
+            Project.begin(project_file, sheets, symbols, footprints, board=elsewhere)
         with self.assertRaises(TypeError):
             Project(project_file, None, (), symbols, footprints, None, _key=None)  # type: ignore[arg-type]
         # A refused begin leaves the tables free for the next one.
