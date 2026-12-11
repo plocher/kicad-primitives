@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Record the KiCad 10.0.7 lock-file research for the lock block: files locked, record, file-only mechanism versus master's OS lock, existing and crashed locks, and the `is_locked` presence test (`docs/review/kicad-10.0.7-lock-files-2026-12-11.md`; #88).
+
 - Fix `Project.save_as()` policy (#103):
   - A table URI with a path variable that the model does not define (for example `${KICAD_USER_LIB}` in a project with no root) is outside the project and stays unchanged. Save-as no longer refuses it. An external `Table` include stays unchanged and is not read; only a remote (URL) include is refused.
   - Save-as makes no "changed on disk" check. It writes the loaded models (project file, sheet files, project tables, loaded nested tables, board) even when their files changed on disk since the load, as KiCad does. Call `changed_on_disk()` first for the check. Files copied from disk are still rechecked during the save-as.
