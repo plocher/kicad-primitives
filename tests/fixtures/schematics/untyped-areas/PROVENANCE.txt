@@ -1,0 +1,42 @@
+Untyped-areas schematic fixture (#113, level-0 edit audit)
+
+Captured: 2026-12-12. KiCad 10.0.1 (kicad-cli 10.0.1). Format: schematic 20260306.
+
+Source design (owner, MIT): projects/MRCS/cpNode-expander-23017/
+  cpNode-expander-23017.kicad_sch SHA-256 45f34b58d397bc21290ac26e2e39b2bc18c688b197d9e0d6605994bc81b01fcc
+  cpNode-expander-23017.kicad_pro SHA-256 12c70ea0552ca11f12e68d9dfe8d060251ab0eb3052597156a634e08a728ab68
+The source is a KiCad 10.0 save. It already holds 1 bus with 32 bus entries
+and their member labels, 70 local and 2 global labels, 6 graphic polylines and
+text, and one embedded file (the MRCS.kicad_wks worksheet).
+
+Additions (written by hand from KiCad 10.0.1 syntax, then saved by KiCad):
+- label "EXPANDER" on the bus (the bus-alias label);
+- netclass_flag with "Net Class" I2C on the SDA wire;
+- rule_area, text_box, table (2 x 2), and one top-level rectangle, circle, arc.
+Project file additions: schematic.bus_aliases EXPANDER = GPA0..GPA7, GPB0..GPB7
+(KiCad 10 keeps bus aliases in the project file, not the sheet), net class
+I2C, and the net-class pattern SCL -> I2C.
+New UUIDs are uuid5(NAMESPACE_URL, "kp113/<n>"); nothing else was changed.
+
+Save: `kicad-cli sch upgrade --force cpNode-expander-23017.kicad_sch`. KiCad
+sorted the new items by UUID and renamed the flag field "Netclass" to
+"Net Class"; it changed no original byte. Its stray .kicad_prl is not kept.
+Result SHA-256:
+  cpNode-expander-23017.kicad_sch 0c46b43d8ecb2b35dba5af17d2c212aed2b88916b8ab656fe9a0342ad3ac2321
+  cpNode-expander-23017.kicad_pro 838da1f7e35f547db6a19dc46bf030d215ba42902a6ef08dbda16e04a4a7f326
+kicad-cli exports the netlist: SDA (flag) and SCL (pattern) have class I2C.
+
+audit.kicad_sym: symbol blocks copied verbatim, then saved by
+`kicad-cli sym upgrade --force` (KiCad sorted the symbols).
+  SPCoast (owner, MIT; SPCoast_KiCad_Library/symbols/SPCoast.kicad_sym):
+    R, C, LED, MCP23017_SO, MOSFET-P_AO4443
+  KiCad 10.0.1 stock libraries (CC-BY-SA 4.0 with the KiCad library exception):
+    power:GND, Device:C_Polarized_US, Jumper:SolderJumper_2_Bridged,
+    Display_Character:D168K and D1X8K-14BL (extends), 4xxx:4013
+    (duplicate_pin_numbers_are_jumpers), 4xxx:4016 and 4066 (extends),
+    Connector:Conn_ARM_SWD_TagConnect_TC2030 (pin alternates)
+  Result SHA-256 220cc14d8cf73e3330f765fe1c7e5dcb7d998c8a88e6f9c3f2dc895760dbcc0b
+It is the update_from_library source for the sheet and the fixture for the
+symbol-library edits. Pin-move cases it carries: SolderJumper_2_Bridged (the
+stock pins moved from +-3.81 to +-5.08, length 2.54 to 3.81) and
+MOSFET-P_AO4443 (the library adds pin 9).

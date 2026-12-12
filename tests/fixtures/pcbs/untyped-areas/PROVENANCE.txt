@@ -1,0 +1,16 @@
+Untyped-areas board fixture (#113, level-0 edit audit)
+
+Captured: 2026-12-12. KiCad 10.0.1. Format: board 20260206.
+
+Source design (owner, MIT): projects/Signal-ColorLight-Single/
+  SignalMast-ColorLight-SingleHead.kicad_pcb (KiCad 9.0 save, format 20241229)
+  SHA-256 f18de3d66b2f4786d0fd79ff7e5e9b1403f02ddc3ac4d34bcbf5c7a298aa46b1
+
+Save: `kicad-cli pcb upgrade --force` (KiCad 10.0.1 load and save; no other
+change). Its stray .kicad_prl is not kept.
+Result SHA-256 cfc22a4875b17ede857fe9b817476532404d013e27d366de0dde098a9d24812d
+
+Content the package does not type: the stack-up (setup/stackup), 36 track
+segments, 3 vias, 3 zones, 4 footprints with pads and their nets (KiCad 10
+names nets inline; there is no top-level net table), and board graphics.
+The board has no edit operations; the fixture proves the no-op save path.

@@ -388,6 +388,7 @@ Donor gates from jBOM schematic/title-block tests and Subdivision placement fiel
 Geometry: `test_schematic_geometry.py`. Edits: `test_schematic_editing.py` and `test_schematic_attribute_deletion.py` (jBOM alias normalization as client code).
 Level-0 model: `test_sheet_file_lifecycle.py` and `test_model_load.py`. Layer-1 save and failure reporting: `test_schematic_persistence.py`. Revert: `test_project_lifecycle.py`.
 Library updates: `test_schematic_restore.py`. ERC: `test_schematic_erc.py`. SVG: `test_schematic_svg_export.py`.
+Edit audit beside untyped areas (buses, bus aliases, tables, shapes, embedded files, net classes): `test_level0_edit_audit.py`; scopes and evidence in `docs/review/level0-edit-audit-2026-12-12.md`.
 Fixture provenance is in `tests/fixtures/schematics/*/PROVENANCE.txt`. These tests need no KiCad installation.
 
 ```bash
@@ -401,10 +402,12 @@ uv run python tests/verify_schematic_editing.py --kicad-cli /path/to/kicad-cli
 uv run python tests/verify_schematic_restore.py --kicad-cli /path/to/kicad-cli
 uv run python tests/verify_schematic_erc.py --kicad-cli /path/to/kicad-cli
 uv run python tests/verify_schematic_svg.py --kicad-cli /path/to/kicad-cli
+uv run python tests/verify_level0_edit_audit.py --kicad-cli /path/to/kicad-cli
 ```
 
 The editing gate checks that attribute edits leave `project.netlist()` equal, then saves.
 The restore gate checks exact source recovery and that the pin-type correction changes the exported pin types.
+The audit gate checks each level-0 edit (schematic, symbol library, footprint, board) on the untyped-areas fixtures: KiCad netlist before and after, KiCad loads the result, and KiCad's re-save is equal outside the edit's scope.
 
 ### KiCad canonical-token gate
 
