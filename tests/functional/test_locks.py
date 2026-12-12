@@ -101,13 +101,27 @@ class LockBlockTests(unittest.TestCase):
             locks.open(self.dir / "missing" / "a.kicad_sch")
 
     @unittest.skipIf(os.name != "posix" or os.geteuid() == 0, "POSIX, not root")
-    def test_a_read_only_directory_reports_the_os_error(self) -> None:
-        # KiCad 10.0.7 goes on with no lock; the package reports it.
+    def test_a_read_only_directory_opens_with_no_lock(self) -> None:
+        # As KiCad 10.0.7 (include/lockfile.h:57-63): no writer can change a
+        # file there, so no lock is needed and none is made (owner, #94).
         self.dir.chmod(0o555)
         self.addCleanup(self.dir.chmod, 0o755)
-        with self.assertRaises(PermissionError):
-            locks.open(self.target)
+        self.assertIsNone(locks.open(self.target))
         self.assertFalse(self.lck.exists())
+        self.assertIsNone(locks.lock_status(self.target))
+        self.assertFalse(locks.close(self.target))
+
+    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0, "POSIX, not root")
+    def test_a_read_only_directory_ignores_an_old_lock_file(self) -> None:
+        self.write_record({"hostname": "elsewhere", "username": "kicad"})
+        before = self.lck.read_bytes()
+        self.dir.chmod(0o555)
+        self.addCleanup(self.dir.chmod, 0o755)
+        self.assertIsNone(locks.open(self.target))
+        info = locks.lock_status(self.target)  # the query still reports it
+        assert info is not None
+        self.assertEqual(info.username, "kicad")
+        self.assertEqual(self.lck.read_bytes(), before)
 
     # -- held locks ---------------------------------------------------------
 

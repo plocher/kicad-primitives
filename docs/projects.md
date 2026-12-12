@@ -283,6 +283,7 @@ The project lock is built from the level-0 lock block ([locks.md](locks.md)). It
 Child sheet files are not covered; KiCad locks none in a project session.
 
 - `project.open(*, identity=None)` takes each covered lock with `locks.open`. It is all or nothing: when one file has another holder's lock, it releases the locks that this call took and raises `LockHeldError` for that file. A lock that this identity held before the call stays. A lock file that cannot be made raises the `OSError`, also all or nothing.
+- In a read-only project directory, `open()` succeeds with no locks, as KiCad does (owner, #94). `save()` there fails (`SchematicSaveError`); `save_as()` to a writable place works.
 - `project.close(*, identity=None)` releases each covered lock that is this identity's. Another holder's lock stays. A project that is not open is no error.
 - `project.lock_status()` returns a `dict` from each covered file to its `LockInfo`, or `None` when the file has no lock.
 - `lock_file` is the project file's lock path, `~<name>.kicad_pro.lck`.

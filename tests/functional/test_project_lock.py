@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 from kicad_primitives import locks
 from kicad_primitives.locks import LockHeldError, LockIdentity
 from kicad_primitives.projects import Project
+from kicad_primitives.schematics import SchematicSaveError
 
 SHEET = (
     '(kicad_sch (version 20260306) (uuid "00000000-0000-4000-8000-000000000001")'
@@ -151,6 +152,24 @@ class ProjectLockTests(unittest.TestCase):
         self.assertTrue(locks.lock_file(self.pro).exists())
         project.close(identity=team)
         self.assertFalse(locks.lock_file(self.pro).exists())
+
+    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0, "POSIX, not root")
+    def test_a_read_only_project_opens_unlocked_fails_writes_and_saves_as(
+        self,
+    ) -> None:
+        project = Project.load(self.root)
+        before = self.snapshot()
+        self.root.chmod(0o555)
+        self.addCleanup(self.root.chmod, 0o755)
+        project.open()  # as KiCad: no lock in a read-only directory
+        self.assertEqual(set(project.lock_status().values()), {None})
+        with self.assertRaises(SchematicSaveError):  # writes fail
+            project.save()
+        self.assertEqual(self.snapshot(), before)
+        destination = self.root.parent / "copy"
+        project.save_as(destination, "copy")  # to a writable place
+        self.assertTrue((destination / "copy.kicad_sch").is_file())
+        project.close()
 
     # -- no write consults a lock -------------------------------------------
 

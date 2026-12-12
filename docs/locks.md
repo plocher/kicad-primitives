@@ -12,7 +12,7 @@ The package remains pre-alpha (`0.0.0` informational).
 ## Surface (ADR 0006 A)
 
 - **Supported:** `locks.open(path, *, identity=None)`, `locks.close(path, *, identity=None)`, `locks.lock_status(path)`, `locks.break_lock(info)`, `locks.lock_file(path)`; `LockIdentity` and `LockIdentity.default()`; `LockInfo`; `LockHeldError`. Level 1: `Project.open()`, `Project.close()`, `Project.lock_status()`, `Project.lock_targets`, `Project.lock_file`.
-- **Defined, explicit failure:** a lock held by another holder raises `LockHeldError`; a lock file that cannot be made raises the `OSError`.
+- **Defined, explicit failure:** a lock held by another holder raises `LockHeldError`; a missing directory, or a lock file that cannot be made for another reason, raises the `OSError`. A read-only directory is no failure: `open` returns `None` and makes no lock.
 - **Deferred:** the operating-system lock of KiCad master (a probe comes when that version is supported); a lock of the package's own for libraries (ADR 0010 D7); a level-2 "ask the user" helper.
 
 ## The lock file
@@ -66,12 +66,13 @@ else:
     locks.close(path)
 ```
 
-`locks.open(path)` makes the lock file with an exclusive create, writes the record, and reads it back. It returns the `LockInfo` of the lock now held.
+`locks.open(path)` makes the lock file with an exclusive create, writes the record, and reads it back. It returns the `LockInfo` of the lock now held, or `None` in a read-only directory.
 
 - When the lock file exists with this identity's token, `open` succeeds and writes nothing.
 - When it exists with another token, with no token (a KiCad lock), or with a record that cannot be read (empty or broken), `open` raises `LockHeldError`. The file stays as it is.
 - `path` itself need not exist; KiCad locks a new file too. Its directory must exist.
-- A lock file that cannot be made raises the `OSError`, for example `PermissionError` in a read-only directory. KiCad 10.0.7 goes on with no lock there; the package reports the problem.
+- In a directory that this process cannot write, `open` succeeds with no lock and returns `None`, as KiCad 10.0.7 does (owner, #94). No writer can change a file there, so there is no contention. Every save there fails with its own error, and a save-as to a writable place works. A lock file that is already there is not consulted; `lock_status` still reports it.
+- Any other lock file that cannot be made raises the `OSError`.
 
 `locks.close(path)` removes the lock file only when its token is this identity's. It returns `True` when it removed the lock and `False` when no lock of this identity was there. Another holder's lock stays. `close` is no error when nothing is held.
 
@@ -123,7 +124,7 @@ The check and the removal are two steps; a writer in the instant between them is
 
 - `LockHeldError`: `open` found another holder's lock; `break_lock` found a changed lock. `info` carries the facts.
 - `ValueError`: an invalid `LockIdentity`.
-- `OSError`: a lock file cannot be made or removed (for example `FileNotFoundError` for a missing directory, `PermissionError` for a read-only one).
+- `OSError`: a lock file cannot be made or removed (for example `FileNotFoundError` for a missing directory). A read-only directory raises nothing; `open` returns `None`.
 
 ## Tests
 
