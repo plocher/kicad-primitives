@@ -22,7 +22,8 @@ The package remains pre-alpha (`0.0.0` informational).
 - **Supported, `Project`:** `board`; `drc(schematic_parity=False, refill_zones=False)`; `export_gerbers(output_dir, layers=None, protel_extensions=True)`; `export_drill(output_dir, separate_plated=False, map_format=None)`.
 - **Defined, explicit failure:** a future board format on read; DRC or an export on a project with no board; an existing output directory; invalid export options; a nonzero `kicad-cli` exit or a malformed report.
 - **Not owned yet (later read facts):** pad nets, tracks and vias, zones and zone fills, net classes, the layer stack, and `.kicad_dru` rules. A consumer that needs them asks for them here, so that no consumer grows a second parser.
-- **Deferred past 1.0:** board geometry editing, `update_from_library` for placed footprints, 3D models, variants, and other exports (render, STEP, position files).
+- **Backlog:** `update_from_library` for placed footprints ([#107](https://github.com/plocher/kicad-primitives/issues/107); owner, 2026-12-12).
+- **Deferred past 1.0:** board geometry editing, 3D models, variants, and other exports (render, STEP, position files).
 
 ## Load
 
