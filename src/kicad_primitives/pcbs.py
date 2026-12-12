@@ -115,10 +115,10 @@ class Board:
 
     @classmethod
     def empty(cls, path: str | PathLike[str]) -> Board:
-        """Make a new minimal board model for *path* without disk access.
+        """Make a new empty board model for *path* without disk access.
 
-        The content is a KiCad 10 board with no footprints and no
-        graphics. :meth:`save` creates the file. Until then,
+        The content is the empty KiCad 10 board that KiCad's save writes,
+        with KiCad's default layers and setup, and no footprints. :meth:`save` creates the file. Until then,
         :meth:`changed_on_disk` is true only when a file appears at *path*.
 
         Raises:

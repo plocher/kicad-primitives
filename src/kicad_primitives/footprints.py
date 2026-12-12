@@ -106,8 +106,9 @@ class Footprint:
         """Make a new minimal footprint model for *path* without disk access.
 
         The name is the file stem, as KiCad names a footprint. The content is
-        the minimal footprint: a Reference, a Value equal to the name, no
-        pads, and no graphics. :meth:`save` creates the file, and
+        what KiCad 10 writes for a new footprint: a Reference, a Value equal
+        to the name, hidden empty Datasheet and Description, a new UUID on
+        each field, no pads, and no graphics. :meth:`save` creates the file, and
         :meth:`save_as` with the same path creates it only when it does not
         exist. Until then, :meth:`changed_on_disk` is true only when a file
         appears at *path*.

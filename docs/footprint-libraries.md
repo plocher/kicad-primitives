@@ -51,7 +51,7 @@ footprint.set_attribute("Description", "Custom resistor")
 footprint.save()   # creates the file
 ```
 
-`Footprint.empty(path)` makes a footprint model for a file that does not exist. It reads and writes nothing. The name is the file stem, as KiCad names a footprint. The content is the minimal footprint: Reference `REF**`, Value equal to the name, no pads, and no graphics. KiCad 10.0.1 loads it and adds its own defaults on resave. `save()` creates the file; until then, `changed_on_disk()` is true only when a file appears at the path. A path that does not end with `.kicad_mod`, or a stem that is not a valid name, raises `ValueError`. A loaded `FootprintLibrary` sees the file after its next `refresh()`.
+`Footprint.empty(path)` makes a footprint model for a file that does not exist. It reads and writes nothing. The name is the file stem, as KiCad names a footprint. The content is what KiCad 10 writes for a new footprint: Reference `REF**`, Value equal to the name, hidden empty Datasheet and Description, a new UUID on each field, `duplicate_pad_numbers_are_jumpers no`, no pads, and no graphics. `save()` creates the file; until then, `changed_on_disk()` is true only when a file appears at the path. A path that does not end with `.kicad_mod`, or a stem that is not a valid name, raises `ValueError`. A loaded `FootprintLibrary` sees the file after its next `refresh()`.
 
 ## Use
 
@@ -100,7 +100,7 @@ Work on a disposable copy while trying the recipe.
 ```python
 footprint = Footprint.load("/path/to/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod")
 footprint.set_attribute("Value", "R_0603")          # create if absent, update if different, no-op if equal
-footprint.add_attribute("MPN", "RC0603FR-0710KL")   # create only; hidden, on F.Fab
+footprint.add_attribute("MPN", "RC0603FR-0710KL")   # create only; hidden, on F.Fab, new UUID
 footprint.delete_attribute("MPN")
 assert footprint.is_modified
 preview = footprint.to_bytes()      # No disk write.
@@ -222,3 +222,17 @@ python tests/verify_footprint_libraries.py \
 ```
 
 The output directory must be a real path (macOS `/tmp` is a symlink and the writer refuses symlinked parents). Recorded KiCad 10.0.1 run (2026-12-08, level-0 sequences): the fixture library (6 readable files plus created and renamed, 2 reported failures) and `Resistor_SMD.pretty` (67 plus created and renamed) rendered every footprint; every edit was an exact delta; originals were unchanged.
+
+### KiCad canonical-token gate
+
+`tests/verify_kicad_tokens.py` is the opt-in gate for write contract part 1 (ADR 0003 amendment 2026-11-11): each created or changed node is what KiCad itself writes. It needs `kicad-cli`; the normal suite does not run it.
+
+```bash
+python tests/verify_kicad_tokens.py \
+  --output /private/tmp/kp-token-gate \
+  --kicad-cli /Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli
+```
+
+For each level-0 write, the gate re-saves a fixture copy with KiCad to get a canonical base, runs the operation and saves, re-saves a copy of the output with KiCad (`kicad-cli fp upgrade --force`), and compares the two files as token streams without whitespace or comments. Zero differences passes. The only allowed differences are listed in the gate with a reason and an exact matcher, and the gate prints each one when it applies. Today there is one reason: a model that `Footprint.empty` creates names the package as its `generator` and `generator_version`. `--case NAME` runs one case; `results.json` in the output directory records every case.
+
+Cases: `Footprint.empty`, `set_attribute`, `add_attribute`, `delete_attribute`, `rename` then `save`, `save_as`, and `FootprintLibrary.rename`. `verify_footprint_libraries.py` proves that KiCad loads and renders the result; the token gate proves that each created node is KiCad's own form.
