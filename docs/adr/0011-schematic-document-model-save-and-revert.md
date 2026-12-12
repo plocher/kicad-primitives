@@ -242,6 +242,18 @@ Project scope. `project.save()` writes every open, project-owned artifact that h
 - `save_as` keeps one meaning across the package: write this artifact to a new place and rebind to it.
 - `sheet_file.duplicate(new_name)` is a different operation. The original stays the edited copy. It belongs to #79.
 
+Note (owner, 2026-12-12): deliberate differences from KiCad's Save Project As.
+
+KiCad's project manager does Save Project As in `SaveProjectAs` (`kicad/tools/kicad_manager_control.cpp:803-879`) and `PROJECT_TREE_TRAVERSER` (`kicad/project_tree_traverser.cpp`: `OnFile` 48-166, `OnDir` 169-218), at KiCad source mirror `d4f4523276` (research in PR #104, #103). `project.save_as()` differs on purpose in five points:
+
+- **Content.** `save_as` writes the loaded models, with their unsaved edits. KiCad copies the files on disk. Reason: in scripted use, `save_as` means "do not change the original; save my changes as the new project". A client that wants the disk content loads the project and calls `save_as` with no edits.
+- **Scope.** `save_as` copies only the project's source files that the project uses. KiCad copies the whole tree, with hidden folders such as `.git` and the `-backups` folder. Reason: KiCad does not rename those files, and they fill the new copy with the original's noise.
+- **Renames.** `save_as` renames only the project's own files. KiCad renames every file named after the project at any depth (for example, a `.pretty` folder with the project name). It does not fix the table URIs, so the copy breaks.
+- **URIs.** `save_as` rewrites an absolute URI inside the project to `${KIPRJMOD}`, and refuses a case that it cannot rewrite safely. KiCad rewrites none, so the copy can silently use the original's libraries.
+- **Errors.** `save_as` fails before it creates the destination. KiCad continues past errors and can leave a partial copy.
+
+Do not change these to match KiCad without an owner decision.
+
 ### D9. ADR 0009 items that this ADR implements without change
 
 - `EmbeddedSymbol.restore_from()` becomes `update_from_library(library, name)`. The deferred restore intent and the predicted pin-type check are removed.

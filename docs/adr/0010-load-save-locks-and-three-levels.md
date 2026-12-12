@@ -53,7 +53,7 @@ A first pass in the same session kept `open` and `close`. It produced eleven loc
 - The symbol editor keeps one working buffer per library and makes it on first use (`eeschema/symbol_library_manager.h:419`). It has save and revert. It has no "close this library".
 - The schematic editor has no "close this sheet". It saves and closes the whole schematic.
 - A standalone editor still loads the settings and the global library tables (`common/single_top.cpp:363-424`).
-- KiCad's lock is a sibling file, `~name.ext.lck`, with a JSON record. On master, KiCad also holds an operating-system lock on that file while it runs (`include/lockfile.h`).
+- KiCad's lock is a sibling file, `~name.ext.lck`, with a JSON record. On master, KiCad also holds an operating-system lock on that file while it runs (`include/lockfile.h`). KiCad 10.0.7 uses the lock file alone, with no operating-system lock and no token field (research note: docs/review/kicad-10.0.7-lock-files-2026-12-11.md, #88).
 - KiCad locks the opened root schematic and the board (`eeschema/files-io.cpp:121`, `pcbnew/files.cpp:321`), and the project file (research document, section 7). The session found no lock call in the symbol editor or the footprint editor code.
 
 ## Candidates
