@@ -233,7 +233,7 @@ Project scope. `project.save()` writes every open, project-owned artifact that h
 - Project documents (schematic, PCB, project file) have no `save_as` of their own. They exist only inside a project, so `project.save_as(destination, name)` is how they move.
 - Libraries keep their own `save_as`. They are independent artifacts that can exist without a project (`SymbolLibrary.save_as()`, `Footprint.save_as()`).
 - `project.save_as()` writes every open owned document with its current unsaved content.
-- It copies every other project-local file from disk with the same relative layout. This is the ordinary local context in `docs/projects.md`: UI state, rules, drawing sheets, simulator workbooks, local and nested library tables, and local libraries.
+- It copies from disk, with the same relative layout, only the project-local files that the project refers to (the referenced closure): UI state, rules, the drawing sheet and simulator workbook that the project file names, the design-block table, and the libraries and nested tables reached through table rows with a local path. Other files in the project directory are not copied (`docs/projects.md`).
 - It rewrites local URIs where needed. External references (global libraries, paths outside the project directory) stay external and are not copied.
 - It rewrites project identity, including this project's instance `(project ...)` entries. Other projects' entries stay unchanged.
 - After success, it rebinds the `Project` and its documents to the copy. The original directory stays untouched.
