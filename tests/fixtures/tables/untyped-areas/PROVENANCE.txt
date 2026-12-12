@@ -1,0 +1,12 @@
+Untyped-areas library-table fixture (#113, level-0 edit audit)
+
+Captured: 2026-12-12. Source: the owner's KiCad 10.0 global sym-lib-table
+(~/Library/Preferences/kicad/10.0/sym-lib-table), a KiCad save, version 7.
+Source SHA-256 2f8cd134b7d406047c47bb486bac2a19912b4dee6d031f6b56c4822aabc10a66
+It has a nested "Table" row (KiCad) and six KiCad rows.
+
+Change: the row flags that KiCad 10.0.1 writes after descr
+(common/libraries/library_table.cpp LIBRARY_TABLE::Format): "(disabled)" on
+SPCoast and "(hidden)" on Railroad-Office. kicad-cli has no table command, so
+no KiCad save follows.
+Result SHA-256 8e089d5f97554281179cb129ef64ee3666d05a634a541d4ade78786db52e6adf

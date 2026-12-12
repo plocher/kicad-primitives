@@ -1,0 +1,18 @@
+Audit.pretty footprint fixtures (#113, level-0 edit audit)
+
+Captured: 2026-12-12. KiCad 10.0.1 stock footprint libraries (CC-BY-SA 4.0
+with the KiCad library exception), copied and then saved by
+`kicad-cli fp upgrade --force` (KiCad 10.0.1). Format 20260206.
+Only the TQFP file changed in that save (generator and pad UUIDs).
+
+File and the untyped content it carries:
+- TQFP-44-1EP_10x10mm_P0.8mm_EP4.5x4.5mm_ThermalVias (Package_QFP): zone, 3D model,
+  thermal-via pads. SHA-256 0697062213b7d61dc2474f9bfa37cc4cb30ee1ca5c8b6d6563ece3ea8527c376
+- Texas_SWRA117D_2.4GHz_Left (RF_Antenna): net_tie_pad_groups, copper polygons.
+  SHA-256 8d0bc8ac3aca1dbd7a26c40a2c123f82739f2029d0f4eda42f2943ae620e604e
+- MouseBite-Part_2.0x4.5mm_outset_D0.5mm_P0.85mm_5h_Trace (Panelization): group.
+  SHA-256 6ad5eed8bd7fc3f7f33f05b2d909b52b03c3d26d3b802d2e2d1e37b150ee0f6a
+- Honeywell_ABPDAN (Sensor_Pressure): fp_text_box.
+  SHA-256 b89dc3a6da609349fab6ff70b2ff84722a1147048f18b79ffb76cc6777f55cfc
+- Relay_SPDT_Fujitsu_FTR-LYCA005x_FormC_Vertical (Relay_THT): private_layers.
+  SHA-256 e232828d64f0a8967e64665714d0621a3c7fb13b5153b3061a076191341307c2
