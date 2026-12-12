@@ -174,7 +174,7 @@ def lock_status(path: str | PathLike[str]) -> LockInfo | None:
 
 def open(  # the ADR 0010 word; callers use locks.open (builtins.open inside)
     path: str | PathLike[str], *, identity: LockIdentity | None = None
-) -> LockInfo:
+) -> LockInfo | None:
     """Take the lock on *path*; do nothing else.
 
     It makes ``~<name>.<ext>.lck`` with an exclusive create and writes the
@@ -182,19 +182,27 @@ def open(  # the ADR 0010 word; callers use locks.open (builtins.open inside)
     lock file exists with this identity's token, it succeeds and writes
     nothing. *path* itself need not exist, as KiCad locks a new file too.
 
+    In a directory that this process cannot write, it succeeds with no lock
+    and returns ``None``, as KiCad 10.0.7 does: no writer can change a file
+    there, so there is no contention, and every save there fails on its own.
+    A lock file that is already there is not consulted (``lock_status``
+    still reports it).
+
     Returns:
-        The facts of the lock now held.
+        The facts of the lock now held, or ``None`` for a read-only
+        directory.
 
     Raises:
         LockHeldError: the lock file exists with another token, no token,
             or a record that cannot be read. The file stays as it is.
-        OSError: the lock file cannot be made, for example in a missing or
-            read-only directory (KiCad 10.0.7 would go on with no lock; the
-            package reports it).
+        FileNotFoundError: the directory does not exist.
+        OSError: the lock file cannot be made for another reason.
     """
     target = _target(path)
     who = identity if identity is not None else LockIdentity.default()
     location = lock_file(target)
+    if location.parent.is_dir() and not os.access(location.parent, os.W_OK):
+        return None
     record = _encode(who)
     try:
         descriptor = os.open(location, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)

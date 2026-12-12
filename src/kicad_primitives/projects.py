@@ -730,7 +730,9 @@ class Project:
         Built from :func:`kicad_primitives.locks.open`; it does nothing else
         (no load, no save). All or nothing: when one lock is held by another
         holder, it releases the locks that this call took and raises. A lock
-        that this identity held before the call stays.
+        that this identity held before the call stays. In a read-only
+        project directory it succeeds with no locks, as KiCad does; saves
+        there fail on their own.
 
         Raises:
             LockHeldError: a covered file is locked by another holder; its

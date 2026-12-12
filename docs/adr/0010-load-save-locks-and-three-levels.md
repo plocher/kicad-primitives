@@ -165,6 +165,7 @@ ADR 0009's rule that a primitive runs KiCad only when that is its stated purpose
    - **A held lock.** `open` raises `LockHeldError` with the facts: user, host, process ID and token when present, lock file time, and `stale` (`True`, `False`, or `None`). The client decides, as vim's user does with a swap file: read only, edit without the lock, or remove it.
    - **Break.** `break_lock(info)` removes the lock file only when the client calls it, and only if the file still matches the `info` the client saw; then the client opens again. Breaking then opening is KiCad's "Open Anyway". The package never removes a lock on its own. A level-2 "ask the user" helper may come later.
    - **Query.** `lock_status(path)` reports one file's lock (holder record and `stale`), for any file.
+   - **Read-only directory.** `open` succeeds with no lock, as KiCad 10.0.7 does: no writer can change a file there, so there is no contention. Writes there fail on their own; save-as to a writable place works.
 6. **Table edits with explicit values:** `add_entry(nickname, uri)`. URI-to-path and path-to-URI are pure functions of the values given.
 7. **Find the configuration directory**, as its own call.
 8. **Make an empty model** of a file kind, for a file that does not exist yet. A project often has no `sym-lib-table`. A test machine has no `kicad_common.json`.
