@@ -121,7 +121,7 @@ KiCad 10 cannot save or revert a schematic over its API. A file writer beside a 
 - **Rule:** when a native KiCad lock exists for any document a call would write, the call is read-only. Mutating tools refuse with a clear message that names the locked file and asks the user to close it in KiCad.
 - Read tools continue to work.
 - **No lock-removal tool in version 1.** A stale lock after a KiCad crash is the user's to fix. An interactive session may ask the user to fix it.
-- No package write consults a lock, and `is_locked` and `lock_file` stay queries (ADR 0009). The package can also take and release a lock (ADR 0010). The refusal is agent-surface policy.
+- No package write consults a lock, and `lock_status` and `lock_file` stay queries (ADR 0009). The package can also take and release a lock (ADR 0010). The refusal is agent-surface policy.
 - A KiCad plugin that runs inside KiCad is a different product with different options. It is out of scope here.
 
 ### 4. Tool design rules

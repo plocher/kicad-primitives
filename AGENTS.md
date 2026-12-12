@@ -49,7 +49,7 @@ contract; older versions are supported read-only when possible.
 ### Load and save, locks, and three levels (locked)
 
 Canonical decision: [ADR 0010](docs/adr/0010-load-save-locks-and-three-levels.md). It replaces parts of ADR 0008, ADR 0009, and ADR 0011. Where another line in this file conflicts with it, ADR 0010 wins.
-Transition: the model and persistence rework (#89–#93, #99, #100) is landed; only the lock block (#94, blocked on #88) remains.
+Transition: the model and persistence rework (#89–#93, #99, #100) and the lock block (#94) are landed.
 Load and save move data and hold nothing. Open and close take and release a lock, and do nothing else.
 Every load makes a new, independent model. No registry, no shared copy, and no close on a model. A model that a client drops loses its unsaved edits.
 `save()` writes the file and checks nothing. It replaces the file whole. The "changed on disk" check, the validity check, and the backup are separate calls.
@@ -63,7 +63,7 @@ Level 1: `KiCad.begin(...)` and `Project.begin(...)` join loaded parts and load 
 Libraries are reached through the model: by nickname on first use, or by path, marked as not in a table. `symbol_libraries.add(lib, nickname, table=...)` (and `footprint_libraries.add`) registers on an explicit table; the nickname defaults to the file stem, like KiCad.
 Levels 0 and 1 have no read-only mode and no `on_close`. A dry run is a load, changes in memory, and no save.
 No level-2 function ships until one is needed. The ADR 0010 D5 items are thought anchors, not proposals.
-Lock code waits for the research on KiCad 10.0.7 lock files (#88). A lock of the package's own for libraries, and revert, are deferred.
+The lock block has landed (#94), built on the KiCad 10.0.7 lock research (#88): `kicad_primitives.locks` and the project lock (`docs/locks.md`). A lock of the package's own for libraries, and revert, are deferred.
 Names of calls in ADR 0010 are illustrative, except load and save, open and close, and `begin`.
 
 ### Artifact-object library model (locked)
@@ -82,7 +82,7 @@ ADR 0010 replaces the ADR 0008 lifecycle of `close()`, `discard()`, and `with`, 
 Single-file save-as refuses existing or unsafe destinations and rebinds only after success.
 KiCad's symbol-library save writes a native `Foo.bak` from the bytes on disk. Under ADR 0010 that backup is a separate call. Table saves do not invent a backup.
 `Project` save, backup, and save-as follow ADR 0011 as amended by ADR 0010. Save writes files only; it runs no KiCad, makes no ZIP, and checks no lock.
-`is_locked` and `lock_file` are queries; no write consults them. Lock and unlock are a level-0 block under ADR 0010. Do not write lock code before the research (#88). Do not delete another session's lock.
+`lock_status` and `lock_file` are queries; no write consults them. Lock and unlock are a level-0 block under ADR 0010. The package never deletes a lock on its own; `break_lock` removes one only when the client asks, and only if it still matches what the client saw.
 Git-backed `.history` interoperability remains deferred research #58, owner grilling #59, and design #60.
 Do not add a Git dependency, autosave scheduler, branching/merge/rollback policy, or a universal session/transaction framework.
 Existing gaps are debt to fix, not precedent. No compatibility aliases for misleading pre-1.0 names without an actual consumer need.
@@ -95,7 +95,7 @@ File-integrity promises inside primitives: no partial file, no stray KiCad files
 Policy (connectivity verification, backup, ERC, discovery roots, URI style, peer-lock guards) lives above primitives, in client code or in plain recipe functions built only from public primitives. Primitives never call recipes. ADR 0011 D10: no recipes module ships until a recipe is needed.
 Every artifact has one sequence: load, read, modify, save (ADR 0010). `validate()` is public, runs no KiCad, and is not a hidden step of `save()`. `is_modified` is a setter-maintained flag.
 Connectivity verification is a client sequence: `before = project.netlist()`, edit, `after = project.netlist()`, `before == after`. The package does not predict or excuse expected electrical changes.
-Peer locks are a query (`is_locked`, `lock_file`), not a write guard.
+Peer locks are a query (`lock_status`, `lock_file`), not a write guard.
 Footprint libraries are two levels: a directory with cached `summaries` and explicit `refresh()`, plus per-file `Footprint` artifacts. ADR 0010 removes their `on_close` choice. Delete and rename are immediate directory operations at level 0; create and copy are level-0 sequences.
 `update_from_library(library, name)` replaces a project's embedded copy with the library definition, in memory; the family covers symbols, footprints (#107), and worksheets (future).
 The composite operations that predated ADR 0009 were split by ADR 0011 (#75, PR #81). The removed checks were removed, not moved into recipes.
