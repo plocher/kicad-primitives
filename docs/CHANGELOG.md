@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add the KiCad canonical-token gate and fix the defects it found (#85; ADR 0003 amendment 2026-11-11, write contract part 1). Breaking, pre-1.0:
+  - Add the opt-in native gate `tests/verify_kicad_tokens.py`. For 20 level-0 writes it compares the package output with KiCad's own re-save (`kicad-cli sym|fp|sch|pcb upgrade --force`) as token streams without whitespace or comments. Zero differences passes; an allowed difference needs a reason and an exact matcher, and the gate reports it. The only allowed difference: a model that `X.empty(path)` creates names the package as its generator.
+  - Created nodes are now KiCad 10's form. `create_symbol` writes the flags, the five mandatory attributes (empty; in a derived symbol an empty one inherits, as KiCad does), and `embedded_fonts`. New symbol attributes get `show_name`, `do_not_autoplace`, and the default font; new pins get name and number fonts and KiCad's `hide` position; new rectangles get stroke and fill; new body text gets the default font. `Footprint.empty` writes Datasheet, Description, field UUIDs, and `duplicate_pad_numbers_are_jumpers`; `Footprint.add_attribute` writes a UUID. A new placed-symbol attribute uses KiCad 10's `hide`, `show_name`, and `do_not_autoplace` form. `Board.empty` writes KiCad's default layers and setup.
+  - New nodes go where KiCad's save puts them (same rule as W4-ORDER-01): library symbols by inheritance depth, then name; body items by type (shapes, text, pins), then position or pin number; symbol attributes in KiCad's field order. `rename_symbol` moves the renamed symbol to its sorted place. Existing nodes never move. A new rectangle or text handle can come before older handles; older handles stay valid.
+  (`docs/symbol-libraries.md`, `docs/footprint-libraries.md`, `docs/schematics.md`, `docs/pcbs.md`)
+
 - Record a bounded KiCad 10 capability inventory against the 1.0 API: each capability by area marked implemented, placeholder, after 1.0, out of scope, or donor-used gap, with owner questions (`docs/review/kicad-1.0-scope-inventory-2026-12-12.md`; refs #62). Fix: `docs/kicad.md` still listed the project lock as later work after #94 landed.
 
 - Add the lock block and the project lock (#94; ADR 0010 D1, D3 item 5, D4; owner decisions 2026-12-12). Breaking, pre-1.0:
