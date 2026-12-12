@@ -18,7 +18,7 @@ The owner's 1.0 frame (2026-12-12): 1.0 is a complete high-level API, even where
 ## Marks
 
 - **I**: in 1.0 and implemented. The package call is named.
-- **1.0**: planned for 1.0 by owner decision; not implemented yet. Tickets follow.
+- **1.0**: planned for 1.0 by owner decision; not implemented yet. The ticket is named.
 - **P**: in the 1.0 API as a placeholder. It raises `FileKindNotImplementedError` or `OperationNotImplementedError` before any disk access.
 - **L**: planned after 1.0. The ticket or the ADR deferral is named.
 - **X**: out of scope. The reason cites AGENTS.md, an ADR, or an owner decision ("out of scope for 1.0").
@@ -98,7 +98,7 @@ After the owner decisions, no row keeps a **G** mark. Rows that were gaps say "W
 - Live connectivity without an export (trace). **L**: ADR 0006 deferral.
 - SVG export, full hierarchy. **I**: `Project.export_svgs(output_dir)`.
 - SVG plot options (page selection, theme, black and white). **L**: deferred on `docs/schematics.md`. kproj uses `--pages 1` (root page only, `kproj/src/kproj/services/schematic_exporter.py`); a client can take the root page from the full set.
-- PDF export. **1.0**: implement in 1.0 beside SVG (owner, 2026-12-12). Was **G**: kproj `SchematicExporter.export_pdf` runs `sch export pdf` (`schematic_exporter.py:140`).
+- PDF export. **1.0**: [#111](https://github.com/plocher/kicad-primitives/issues/111), implement in 1.0 beside SVG (owner, 2026-12-12); blocks the release, [#68](https://github.com/plocher/kicad-primitives/issues/68). Was **G**: kproj `SchematicExporter.export_pdf` runs `sch export pdf` (`schematic_exporter.py:140`).
 - DXF, HPGL, PostScript plots. **X**: out of scope for 1.0 (owner, 2026-12-12). No donor use found.
 - BOM export (`sch export bom`, `python-bom`). **X** for BOM file generation: consumer product logic (ADR 0006 standing exclusions). The data for a BOM is **I** (placed-symbol read).
 
@@ -165,7 +165,7 @@ After the owner decisions, no row keeps a **G** mark. Rows that were gaps say "W
 - DRC, with optional schematic parity. **I**: `Project.drc(schematic_parity=False, refill_zones=False)`.
 - Gerbers. **I**: `Project.export_gerbers(output_dir, layers=None, protel_extensions=True)`.
 - Drill files and maps. **I**: `Project.export_drill(output_dir, separate_plated=False, map_format=None)`.
-- IPC-D-356 netlist. **1.0**: implement in 1.0 beside gerbers and drill (owner, 2026-12-12). Was **G**: jBOM `gerber_service.py:350` runs it when `include_netlist` is set. See the donor defect below.
+- IPC-D-356 netlist. **1.0**: [#112](https://github.com/plocher/kicad-primitives/issues/112), implement in 1.0 beside gerbers and drill (owner, 2026-12-12); blocks the release, [#68](https://github.com/plocher/kicad-primitives/issues/68). Was **G**: jBOM `gerber_service.py:350` runs it when `include_netlist` is set. See the donor defect below.
 - Position files (`pcb export pos`). **L**: deferred on `docs/pcbs.md`; no ticket. jBOM makes CPL files from board data (consumer product logic, **X**); the board read it needs is **I**.
 - IPC-2581, ODB++, GenCAD, board statistics. **X**: out of scope for 1.0 (owner, 2026-12-12). No donor use found.
 - PCB plots: PDF, SVG, DXF, PostScript. **X**: out of scope for 1.0 (owner, 2026-12-12). No donor use found.
@@ -223,10 +223,10 @@ jBOM runs `kicad-cli pcb export ipc356` (`jBOM/src/jbom/services/gerber_service.
 
 The review found six. The owner decisions give each a status:
 
-1. Schematic PDF export (kproj): planned for 1.0.
+1. Schematic PDF export (kproj): planned for 1.0, [#111](https://github.com/plocher/kicad-primitives/issues/111).
 2. PCB 3D render to PNG (kproj): deferred past 1.0.
 3. PCB STEP export (kproj): deferred past 1.0.
-4. IPC-D-356 netlist export (jBOM, optional step): planned for 1.0.
+4. IPC-D-356 netlist export (jBOM, optional step): planned for 1.0, [#112](https://github.com/plocher/kicad-primitives/issues/112).
 5. `sch upgrade` and `sym upgrade` (Railroad one-off scripts): out of scope for 1.0.
 6. Design-block library and block file kinds (kDoctor pathfinding): deferred past 1.0.
 
@@ -252,7 +252,7 @@ The questions as the review asked them. The owner's answers are in the next sect
 
 Source: the owner's comment on [PR #109](https://github.com/plocher/kicad-primitives/pull/109). The rows above carry the resulting marks.
 
-- **Schematic PDF and IPC-D-356 exports (Q1, Q2):** implement both in 1.0, beside SVG and beside gerbers and drill. Tickets follow.
+- **Schematic PDF and IPC-D-356 exports (Q1, Q2):** implement both in 1.0, beside SVG and beside gerbers and drill: [#111](https://github.com/plocher/kicad-primitives/issues/111) (PDF) and [#112](https://github.com/plocher/kicad-primitives/issues/112) (IPC-D-356). Both block [#68](https://github.com/plocher/kicad-primitives/issues/68).
 - **PCB render and STEP (Q3):** deferred past 1.0.
 - **Format upgrade, `sch`, `sym`, `fp`, and `pcb upgrade` (Q4):** out of scope for 1.0. Its job is to bring pre-10 files to KiCad 10.
 - **Design-block directories (Q5):** deferred past 1.0, as a focused later effort. Design blocks were fragile in early 10.x releases; jBOM and kDoctor found many blocking issues with them.
