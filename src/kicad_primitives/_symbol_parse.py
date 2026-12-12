@@ -15,6 +15,7 @@ from lossless_sexpr import (
     quote,
 )
 
+from ._kicad_order import BODY_GROUPS, body_item_cmp, insert_after, symbol_cmp
 from ._symbol_types import (
     _MANDATORY,
     AmbiguousAttributeError,
@@ -357,14 +358,117 @@ def _indent_step(indent: str, sample: str) -> str:
     return "  "
 
 
-def _insertion_anchor(symbol_node: ListNode) -> tuple[int, ListNode | None]:
-    """Return (insert_at, style_anchor) after the last attribute or prelude node."""
+# A created node as nested tuples of preformatted atoms; see _render.
+Tree = tuple["str | Tree", ...]
+
+# KiCad's field order in a library symbol (LIB_SYMBOL::GetFields, then
+# saveDcmInfoAsFields): mandatory fields, user fields, then the legacy
+# ki_locked, ki_keywords, and ki_fp_filters fields.
+_FIELD_ORDER = ("reference", "value", "footprint", "datasheet", "description")
+_TRAILING_FIELDS = ("ki_locked", "ki_keywords", "ki_fp_filters")
+_HIDDEN_MANDATORY = frozenset({"footprint", "datasheet", "description"})
+_DEFAULT_FONT: Tree = ("effects", ("font", ("size", "1.27", "1.27")))
+
+
+def _render(tree: Tree, indent: str, step: str, newline: str, compact: bool) -> str:
+    """Render *tree* as KiCad writes it, starting at *indent*.
+
+    Multiline form puts each child list on its own line one *step* deeper,
+    except a list of atoms only, which stays on one line. Compact form is one
+    line, for a library that is written on one line.
+    """
+    atoms = [item for item in tree if isinstance(item, str)]
+    lists = [item for item in tree if not isinstance(item, str)]
+    if compact or not lists:
+        parts = [
+            item if isinstance(item, str) else _render(item, "", "", "", True)
+            for item in tree
+        ]
+        return "(" + " ".join(parts) + ")"
+    inner = indent + step
+    body = "".join(
+        f"{newline}{inner}{_render(child, inner, step, newline, compact)}"
+        for child in lists
+    )
+    return "(" + " ".join(atoms) + body + f"{newline}{indent})"
+
+
+def _fragment(
+    source: str, parent: ListNode, style_anchor: ListNode | None, tree: Tree
+) -> str:
+    """Text that inserts *tree* as a child of *parent*, in the file's layout."""
+    sample = source[parent.span.start : parent.span.end]
+    if "\n" not in sample:
+        return " " + _render(tree, "", "", "", True)
+    newline = _line_ending(source)
+    parent_indent = _indent_before(source, parent.span.start)
+    if style_anchor is not None:
+        indent = _indent_before(source, style_anchor.span.start)
+    else:
+        indent = parent_indent + _indent_step(parent_indent, sample)
+    if not indent:
+        indent = _indent_step("", sample)
+    step = _indent_step(indent, sample)
+    return f"{newline}{indent}{_render(tree, indent, step, newline, False)}"
+
+
+def _property_tree(
+    name: str, value: str, *, private: bool = False, hidden: bool = False
+) -> Tree:
+    """A library-symbol field as KiCad 10 writes it (saveField)."""
+    head: Tree = ("property", "private") if private else ("property",)
+    hide: Tree = (("hide", "yes"),) if hidden else ()
+    return (
+        *head,
+        quote(name),
+        quote(value),
+        ("at", "0", "0", "0"),
+        ("show_name", "no"),
+        ("do_not_autoplace", "no"),
+        *hide,
+        _DEFAULT_FONT,
+    )
+
+
+def _field_rank(name: str) -> int:
+    key = name.casefold()
+    if key in _FIELD_ORDER:
+        return _FIELD_ORDER.index(key)
+    if name in _TRAILING_FIELDS:
+        return len(_FIELD_ORDER) + 1 + _TRAILING_FIELDS.index(name)
+    return len(_FIELD_ORDER)
+
+
+def _property_name(node: ListNode) -> str:
+    return atom(node, 2 if atom(node, 1).raw == "private" else 1).value
+
+
+def _insertion_anchor(symbol_node: ListNode, name: str) -> tuple[int, ListNode | None]:
+    """Return (insert_at, style_anchor) where KiCad's save puts field *name*.
+
+    The new field goes after the last field that KiCad writes before it, in
+    KiCad's field order. Existing fields never move.
+    """
+    rank = _field_rank(name)
     attributes = symbol_node.child_lists("property")
+    before = [p for p in attributes if _field_rank(_property_name(p)) <= rank]
+    if before:
+        return before[-1].span.end, before[-1]
     if attributes:
-        return attributes[-1].span.end, attributes[-1]
+        first = attributes[0].span.start
+        prelude = [
+            child for child in symbol_node.child_lists() if child.span.end <= first
+        ]
+        if prelude:
+            return prelude[-1].span.end, attributes[0]
+        return atom(symbol_node, 1).span.end, attributes[0]
     extends = one(symbol_node, "extends")
     if extends is not None:
         return extends.span.end, extends
+    prelude = [c for c in symbol_node.child_lists() if c.head != "symbol"]
+    flags = [c for c in prelude if c.head not in ("embedded_fonts",)]
+    if flags:
+        return flags[-1].span.end, flags[-1]
     return atom(symbol_node, 1).span.end, None
 
 
@@ -378,26 +482,9 @@ def _attribute_fragment(
     private: bool,
 ) -> str:
     """Build inserted attribute text matching the symbol's existing layout."""
-    sample = source[symbol_node.span.start : symbol_node.span.end]
-    compact = "\n" not in sample
-    head = "property private" if private else "property"
-    if compact:
-        return f" ({head} {quote(name)} {quote(value)} (at 0 0 0))"
-    newline = _line_ending(source)
-    if style_anchor is not None:
-        indent = _indent_before(source, style_anchor.span.start)
-    else:
-        indent = _indent_before(source, symbol_node.span.start) + _indent_step(
-            _indent_before(source, symbol_node.span.start), sample
-        )
-    if not indent:
-        indent = _indent_step("", sample)
-    inner = indent + _indent_step(indent, sample)
-    return (
-        f"{newline}{indent}({head} {quote(name)} {quote(value)}"
-        f"{newline}{inner}(at 0 0 0)"
-        f"{newline}{indent})"
-    )
+    hidden = name.casefold() in _HIDDEN_MANDATORY or name in _TRAILING_FIELDS
+    tree = _property_tree(name, value, private=private, hidden=hidden)
+    return _fragment(source, symbol_node, style_anchor, tree)
 
 
 def _leading_separator_start(source: str, node_start: int) -> int:
@@ -467,7 +554,7 @@ def insert_attribute(
         )
     symbol_node = source.nodes[source.symbols.index(symbol)]
     before = source.document.source
-    insert_at, style_anchor = _insertion_anchor(symbol_node)
+    insert_at, style_anchor = _insertion_anchor(symbol_node, attribute_name)
     fragment = _attribute_fragment(
         before,
         symbol_node,
@@ -581,17 +668,91 @@ def _pin_node(
     return pin, body_node.child_lists("pin")[body.pins.index(pin)]
 
 
-def _pin_insertion_anchor(body_node: ListNode) -> tuple[int, ListNode | None]:
-    pins = body_node.child_lists("pin")
-    if pins:
-        return pins[-1].span.end, pins[-1]
+def _shape_position(node: ListNode) -> tuple[float, float]:
+    """KiCad's ``EDA_SHAPE::getPosition`` for a body shape, in file units."""
+    if node.head == "circle":
+        point = one(node, "center", required=True)
+    elif node.head in ("polyline", "bezier"):
+        pts = one(node, "pts", required=True)
+        assert pts is not None
+        point = pts.first_list("xy")
+    elif node.head == "arc":
+        return _arc_center(node)
+    else:
+        point = one(node, "start", required=True)
+    if point is None:
+        raise InvalidLibraryError(f"{node.head}: missing position")
+    return number(point, 1), number(point, 2)
+
+
+def _arc_center(node: ListNode) -> tuple[float, float]:
+    """The centre of the circle through an arc's start, mid, and end."""
+    points = []
+    for head in ("start", "mid", "end"):
+        point = one(node, head, required=True)
+        assert point is not None
+        points.append((number(point, 1), number(point, 2)))
+    (ax, ay), (bx, by), (cx, cy) = points
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if d == 0:
+        return ax, ay
+    a2, b2, c2 = ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy
+    return (
+        (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d,
+        (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d,
+    )
+
+
+def _body_item_key(node: ListNode) -> tuple[int, str, float, float] | None:
+    """KiCad's save-order key for one body item, or None for other content."""
+    group = BODY_GROUPS.get(node.head or "")
+    if group is None:
+        return None
+    try:
+        if node.head == "pin":
+            at = one(node, "at", required=True)
+            num = one(node, "number", required=True)
+            assert at is not None and num is not None
+            return group, atom(num, 1).value, number(at, 1), number(at, 2)
+        if node.head in ("text", "text_box"):
+            at = one(node, "at", required=True)
+            assert at is not None
+            return group, "", number(at, 1), number(at, 2)
+        x, y = _shape_position(node)
+        return group, "", x, y
+    except InvalidLibraryError:
+        return None
+
+
+def _body_item_anchor(
+    body_node: ListNode, key: tuple[int, str, float, float]
+) -> tuple[int, ListNode | None]:
+    """Return (insert_at, style_anchor) where KiCad's save puts a new item.
+
+    KiCad orders body items with ``SCH_ITEM::operator<`` (see _kicad_order).
+    Existing items never move.
+    """
+    items = [
+        (child, item_key)
+        for child in body_node.child_lists()
+        if (item_key := _body_item_key(child)) is not None
+    ]
+    index = insert_after([k for _, k in items], key, body_item_cmp)
+    if index is not None:
+        return items[index][0].span.end, items[index][0]
+    if items:
+        first = items[0][0]
+        prelude = [c for c in body_node.child_lists() if c.span.end <= first.span.start]
+        if prelude:
+            return prelude[-1].span.end, first
+        return atom(body_node, 1).span.end, first
+    others = body_node.child_lists()
+    if others:
+        return others[-1].span.end, others[-1]
     return atom(body_node, 1).span.end, None
 
 
-def _pin_fragment(
-    source: str,
-    body_node: ListNode,
-    style_anchor: ListNode | None,
+def _pin_tree(
     *,
     number: str,
     name: str,
@@ -602,38 +763,18 @@ def _pin_fragment(
     rotation: float,
     length: float,
     hidden: bool,
-) -> str:
-    sample = source[body_node.span.start : body_node.span.end]
-    compact = "\n" not in sample
-    hide = " (hide yes)" if hidden else ""
-    at = f"(at {_format_number(x)} {_format_number(y)} {_format_number(rotation)})"
-    length_node = f"(length {_format_number(length)})"
-    name_node = f"(name {quote(name)})"
-    number_node = f"(number {quote(number)})"
-    if compact:
-        return (
-            f" (pin {electrical_type} {shape} {at} {length_node} "
-            f"{name_node} {number_node}{hide})"
-        )
-    newline = _line_ending(source)
-    if style_anchor is not None:
-        indent = _indent_before(source, style_anchor.span.start)
-    else:
-        indent = _indent_before(source, body_node.span.start) + _indent_step(
-            _indent_before(source, body_node.span.start), sample
-        )
-    if not indent:
-        indent = _indent_step("", sample)
-    inner = indent + _indent_step(indent, sample)
-    hide_line = f"{newline}{inner}(hide yes)" if hidden else ""
+) -> Tree:
+    """A library pin as KiCad 10 writes it (saveSymbolDrawItem)."""
+    hide: Tree = (("hide", "yes"),) if hidden else ()
     return (
-        f"{newline}{indent}(pin {electrical_type} {shape}"
-        f"{newline}{inner}{at}"
-        f"{newline}{inner}{length_node}"
-        f"{newline}{inner}{name_node}"
-        f"{newline}{inner}{number_node}"
-        f"{hide_line}"
-        f"{newline}{indent})"
+        "pin",
+        electrical_type,
+        shape,
+        ("at", _format_number(x), _format_number(y), _format_number(rotation)),
+        ("length", _format_number(length)),
+        *hide,
+        ("name", quote(name), _DEFAULT_FONT),
+        ("number", quote(number), _DEFAULT_FONT),
     )
 
 
@@ -682,11 +823,10 @@ def insert_pin(
             f"body style {body_style}"
         )
     before = source.document.source
-    insert_at, style_anchor = _pin_insertion_anchor(body_node)
-    fragment = _pin_fragment(
-        before,
-        body_node,
-        style_anchor,
+    insert_at, style_anchor = _body_item_anchor(
+        body_node, (BODY_GROUPS["pin"], number, x, y)
+    )
+    tree = _pin_tree(
         number=number,
         name=name,
         electrical_type=electrical_type,
@@ -697,6 +837,7 @@ def insert_pin(
         length=length,
         hidden=hidden,
     )
+    fragment = _fragment(before, body_node, style_anchor, tree)
     edited = _apply_source_edit(before, SourceSpan(insert_at, insert_at), fragment)
     updated = read_source(edited.encode("utf-8"))
     inserted = updated.symbol(symbol_name).body(unit, body_style).pin(number)
@@ -981,13 +1122,9 @@ def ensure_body(
     return updated
 
 
-def _graphic_insertion_anchor(body_node: ListNode) -> tuple[int, ListNode | None]:
-    children = [
-        child for child in body_node.children()[1:] if isinstance(child, ListNode)
-    ]
-    if children:
-        return children[-1].span.end, children[-1]
-    return atom(body_node, 1).span.end, None
+def _new_index(body_node: ListNode, kind: str, insert_at: int) -> int:
+    """Ordinal of a node inserted at *insert_at* among the body's *kind* nodes."""
+    return sum(1 for n in body_node.child_lists(kind) if n.span.end <= insert_at)
 
 
 def insert_rectangle(
@@ -1000,7 +1137,8 @@ def insert_rectangle(
     start_y: float,
     end_x: float,
     end_y: float,
-) -> ParsedLibrary:
+) -> tuple[ParsedLibrary, int]:
+    """Insert a rectangle where KiCad's save puts it; return it and its ordinal."""
     _require_writeable(source)
     unit, body_style = _require_unit_style(unit, body_style)
     start_x = _require_pin_number_coord("start_x", start_x)
@@ -1010,44 +1148,26 @@ def insert_rectangle(
     symbol = source.symbol(symbol_name)
     body, body_node = _body_node(source, symbol, unit, body_style)
     before = source.document.source
-    insert_at, style_anchor = _graphic_insertion_anchor(body_node)
-    sample = before[body_node.span.start : body_node.span.end]
-    compact = "\n" not in sample
-    start = f"(start {_format_number(start_x)} {_format_number(start_y)})"
-    end = f"(end {_format_number(end_x)} {_format_number(end_y)})"
-    if compact:
-        fragment = f" (rectangle {start} {end})"
-    else:
-        newline = _line_ending(before)
-        if style_anchor is not None:
-            indent = _indent_before(before, style_anchor.span.start)
-        else:
-            indent = _indent_before(before, body_node.span.start) + _indent_step(
-                _indent_before(before, body_node.span.start), sample
-            )
-        if not indent:
-            indent = _indent_step("", sample)
-        inner = indent + _indent_step(indent, sample)
-        fragment = (
-            f"{newline}{indent}(rectangle"
-            f"{newline}{inner}{start}"
-            f"{newline}{inner}{end}"
-            f"{newline}{indent})"
-        )
+    insert_at, style_anchor = _body_item_anchor(
+        body_node, (BODY_GROUPS["rectangle"], "", start_x, start_y)
+    )
+    index = _new_index(body_node, "rectangle", insert_at)
+    tree: Tree = (
+        "rectangle",
+        ("start", _format_number(start_x), _format_number(start_y)),
+        ("end", _format_number(end_x), _format_number(end_y)),
+        ("stroke", ("width", "0"), ("type", "default")),
+        ("fill", ("type", "none")),
+    )
+    fragment = _fragment(before, body_node, style_anchor, tree)
     edited = _apply_source_edit(before, SourceSpan(insert_at, insert_at), fragment)
     updated = read_source(edited.encode("utf-8"))
     rects = updated.symbol(symbol_name).body(unit, body_style).rectangles
     if len(rects) != len(body.rectangles) + 1:
         raise InvalidLibraryError("Rectangle insert changed unexpected counts")
-    last = rects[-1]
-    if (
-        last.start_x != start_x
-        or last.start_y != start_y
-        or last.end_x != end_x
-        or last.end_y != end_y
-    ):
+    if rects[index] != RectangleDefinition(start_x, start_y, end_x, end_y):
         raise InvalidLibraryError("Rectangle insert did not establish geometry")
-    return updated
+    return updated, index
 
 
 def insert_body_text(
@@ -1060,7 +1180,8 @@ def insert_body_text(
     x: float,
     y: float,
     rotation: float = 0.0,
-) -> ParsedLibrary:
+) -> tuple[ParsedLibrary, int]:
+    """Insert body text where KiCad's save puts it; return it and its ordinal."""
     _require_writeable(source)
     unit, body_style = _require_unit_style(unit, body_style)
     text = _require_pin_string("Body text", text, allow_empty=True)
@@ -1070,39 +1191,27 @@ def insert_body_text(
     symbol = source.symbol(symbol_name)
     body, body_node = _body_node(source, symbol, unit, body_style)
     before = source.document.source
-    insert_at, style_anchor = _graphic_insertion_anchor(body_node)
-    sample = before[body_node.span.start : body_node.span.end]
-    compact = "\n" not in sample
-    at = f"(at {_format_number(x)} {_format_number(y)} {_format_number(rotation)})"
-    if compact:
-        fragment = f" (text {quote(text)} {at})"
-    else:
-        newline = _line_ending(before)
-        if style_anchor is not None:
-            indent = _indent_before(before, style_anchor.span.start)
-        else:
-            indent = _indent_before(before, body_node.span.start) + _indent_step(
-                _indent_before(before, body_node.span.start), sample
-            )
-        if not indent:
-            indent = _indent_step("", sample)
-        inner = indent + _indent_step(indent, sample)
-        fragment = (
-            f"{newline}{indent}(text {quote(text)}"
-            f"{newline}{inner}{at}"
-            f"{newline}{indent})"
-        )
+    insert_at, style_anchor = _body_item_anchor(
+        body_node, (BODY_GROUPS["text"], "", x, y)
+    )
+    index = _new_index(body_node, "text", insert_at)
+    tree: Tree = (
+        "text",
+        quote(text),
+        ("at", _format_number(x), _format_number(y), _format_number(rotation)),
+        _DEFAULT_FONT,
+    )
+    fragment = _fragment(before, body_node, style_anchor, tree)
     edited = _apply_source_edit(before, SourceSpan(insert_at, insert_at), fragment)
     updated = read_source(edited.encode("utf-8"))
     texts = updated.symbol(symbol_name).body(unit, body_style).texts
     if len(texts) != len(body.texts) + 1:
         raise InvalidLibraryError("Body text insert changed unexpected counts")
-    last = texts[-1]
-    if last.text != text or last.x != x or last.y != y or last.rotation != rotation:
+    if texts[index] != TextDefinition(text, x, y, rotation):
         raise InvalidLibraryError(
             "Body text insert did not establish the requested text"
         )
-    return updated
+    return updated, index
 
 
 _GRAPHIC_KINDS = frozenset({"rectangle", "text"})
@@ -1294,36 +1403,84 @@ def _root_node(source: ParsedLibrary) -> ListNode:
     return roots[0]
 
 
-def _symbol_insert_anchor(source: ParsedLibrary) -> tuple[int, ListNode | None]:
+def _depth(source: ParsedLibrary, extends: str | None) -> int:
+    """Inheritance depth of a symbol whose parent is *extends* (0 for a root)."""
+    depth = 0
+    seen: set[str] = set()
+    while extends is not None and extends not in seen:
+        seen.add(extends)
+        depth += 1
+        try:
+            extends = source.symbol(extends).extends
+        except (KeyError, AmbiguousSymbolError):
+            break
+    return depth
+
+
+def _symbol_insert_anchor(
+    source: ParsedLibrary,
+    name: str,
+    extends: str | None,
+    *,
+    exclude: ListNode | None = None,
+) -> tuple[int, ListNode | None]:
+    """Return (insert_at, style_anchor) where KiCad's save puts symbol *name*.
+
+    KiCad sorts library symbols by inheritance depth, then name
+    (``sch_io_kicad_sexpr_lib_cache.cpp:246``; see _kicad_order). Existing
+    symbols never move. *exclude* leaves one node out (a symbol that moves).
+    """
     root = _root_node(source)
-    if source.nodes:
-        return source.nodes[-1].span.end, source.nodes[-1]
-    version = one(root, "version", required=True)
-    assert version is not None
-    return version.span.end, version
+    pairs = [
+        (node, (_depth(source, symbol.extends), symbol.name))
+        for symbol, node in zip(source.symbols, source.nodes, strict=True)
+        if node is not exclude
+    ]
+    key = (_depth(source, extends), name)
+    index = insert_after([k for _, k in pairs], key, symbol_cmp)
+    if index is not None:
+        return pairs[index][0].span.end, pairs[index][0]
+    first = pairs[0][0] if pairs else None
+    limit = first.span.start if first is not None else root.span.end
+    header = [
+        child
+        for child in root.child_lists()
+        if child.head != "symbol" and child.span.end <= limit
+    ]
+    if header:
+        return header[-1].span.end, first if first is not None else header[-1]
+    return atom(root, 0).span.end, first
 
 
-def _symbol_shell_fragment(
-    source_text: str, anchor: ListNode | None, name: str, extends: str | None
-) -> str:
-    if "\n" not in source_text:
-        if extends is None:
-            return f" (symbol {quote(name)})"
-        return f" (symbol {quote(name)} (extends {quote(extends)}))"
-    newline = _line_ending(source_text)
-    if anchor is not None:
-        indent = _indent_before(source_text, anchor.span.start)
-    else:
-        indent = _indent_step("", source_text)
-    if not indent:
-        indent = _indent_step("", source_text)
-    inner = indent + _indent_step(indent, source_text)
-    if extends is None:
-        return f"{newline}{indent}(symbol {quote(name)}{newline}{indent})"
+def _symbol_tree(name: str, extends: str | None) -> Tree:
+    """A new empty library symbol as KiCad 10 writes it (SaveSymbol).
+
+    KiCad writes the five mandatory fields even when they are empty. In a
+    derived symbol an empty mandatory field inherits the parent's value
+    (``LIB_SYMBOL::Flatten``, ``lib_symbol.cpp:946``), as ``resolve`` does.
+    """
+    fields = tuple(
+        _property_tree(field, "", hidden=field.casefold() in _HIDDEN_MANDATORY)
+        for field in ("Reference", "Value", "Footprint", "Datasheet", "Description")
+    )
+    if extends is not None:
+        return (
+            "symbol",
+            quote(name),
+            ("extends", quote(extends)),
+            *fields,
+            ("embedded_fonts", "no"),
+        )
     return (
-        f"{newline}{indent}(symbol {quote(name)}"
-        f"{newline}{inner}(extends {quote(extends)})"
-        f"{newline}{indent})"
+        "symbol",
+        quote(name),
+        ("exclude_from_sim", "no"),
+        ("in_bom", "yes"),
+        ("on_board", "yes"),
+        ("in_pos_files", "yes"),
+        ("duplicate_pin_numbers_are_jumpers", "no"),
+        *fields,
+        ("embedded_fonts", "no"),
     )
 
 
@@ -1333,7 +1490,7 @@ def create_symbol(
     *,
     extends: str | None = None,
 ) -> ParsedLibrary:
-    """Insert a new empty top-level symbol (optional extends)."""
+    """Insert a new empty top-level symbol (optional extends) where KiCad puts it."""
     _require_writeable(source)
     name = _require_symbol_name(name)
     if extends is not None:
@@ -1346,8 +1503,10 @@ def create_symbol(
     else:
         raise UnsupportedOperationError(f"Symbol {name!r} already exists")
     before = source.document.source
-    insert_at, anchor = _symbol_insert_anchor(source)
-    fragment = _symbol_shell_fragment(before, anchor, name, extends)
+    insert_at, anchor = _symbol_insert_anchor(source, name, extends)
+    fragment = _fragment(
+        before, _root_node(source), anchor, _symbol_tree(name, extends)
+    )
     edited = _apply_source_edit(before, SourceSpan(insert_at, insert_at), fragment)
     updated = read_source(edited.encode("utf-8"))
     created = updated.symbol(name)
@@ -1446,6 +1605,37 @@ def rename_symbol(source: ParsedLibrary, old_name: str, new_name: str) -> Parsed
             raise InvalidLibraryError("Symbol rename did not rewrite body names")
     if any(s.extends == old_name for s in updated.symbols):
         raise InvalidLibraryError("Symbol rename left stale extends references")
+    return _move_to_sorted_position(updated, new_name)
+
+
+def _move_to_sorted_position(source: ParsedLibrary, name: str) -> ParsedLibrary:
+    """Move symbol *name* to where KiCad's save puts it; others stay put.
+
+    A renamed symbol is in the rename's scope, so it moves as KiCad's next
+    save would move it. No change when it is already in place.
+    """
+    symbol = source.symbol(name)
+    node = source.nodes[source.symbols.index(symbol)]
+    insert_at, _anchor = _symbol_insert_anchor(
+        source, name, symbol.extends, exclude=node
+    )
+    before = source.document.source
+    start = _leading_separator_start(before, node.span.start)
+    if start <= insert_at <= node.span.end:
+        return source
+    separator = before[start : node.span.start]
+    chunk = separator + before[node.span.start : node.span.end]
+    if insert_at > node.span.end:
+        edited = before[:start] + before[node.span.end : insert_at] + chunk
+        edited += before[insert_at:]
+    else:
+        edited = before[:insert_at] + chunk + before[insert_at:start]
+        edited += before[node.span.end :]
+    updated = read_source(edited.encode("utf-8"))
+    if sorted(s.name for s in updated.symbols) != sorted(
+        s.name for s in source.symbols
+    ):
+        raise InvalidLibraryError("Symbol move changed the symbol set")
     return updated
 
 
@@ -1551,7 +1741,7 @@ def _copy_symbol_into(
     symbol_node = source.nodes[source.symbols.index(symbol)]
     new_chunk = _renamed_symbol_chunk(source, symbol_node, old_name, new_name)
     before = dest.document.source
-    insert_at, _anchor = _symbol_insert_anchor(dest)
+    insert_at, _anchor = _symbol_insert_anchor(dest, new_name, symbol.extends)
     if "\n" in before:
         # Prefer the destination library's indent style when it already has symbols.
         if dest.nodes:
