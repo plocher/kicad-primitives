@@ -1,6 +1,6 @@
 # KiCad capabilities and the 1.0 API: a scope inventory (2026-12-12)
 
-Status: research note for owner review. Bounded part of [#62](https://github.com/plocher/kicad-primitives/issues/62); the broad inventory stays deferred. It decides nothing.
+Status: research note, owner-reviewed on 2026-12-12 (see [Owner decisions](#owner-decisions-2026-12-12)). Bounded part of [#62](https://github.com/plocher/kicad-primitives/issues/62); the broad inventory stays deferred.
 
 ## Purpose
 
@@ -18,13 +18,16 @@ The owner's 1.0 frame (2026-12-12): 1.0 is a complete high-level API, even where
 ## Marks
 
 - **I**: in 1.0 and implemented. The package call is named.
+- **1.0**: planned for 1.0 by owner decision; not implemented yet. Tickets follow.
 - **P**: in the 1.0 API as a placeholder. It raises `FileKindNotImplementedError` or `OperationNotImplementedError` before any disk access.
 - **L**: planned after 1.0. The ticket or the ADR deferral is named.
-- **X**: out of scope. The reason cites AGENTS.md or an ADR.
+- **X**: out of scope. The reason cites AGENTS.md, an ADR, or an owner decision ("out of scope for 1.0").
 - **G**: gap. A donor uses the capability, and the package has no implementation and no placeholder.
-- **Q**: no ticket, ADR, or placeholder gives a status. The owner decides (see Questions).
+- **Q**: no ticket, ADR, or placeholder gives a status. The owner decides (see Questions). **Q (open)** marks the untyped read areas that the owner keeps open for discussion.
 
-An item can carry two marks, for example **L, G**: a deferral exists, but a donor uses the capability today and the API has no placeholder for it.
+Rows changed by the owner decisions of 2026-12-12 say "owner, 2026-12-12".
+
+After the owner decisions, no row keeps a **G** mark. Rows that were gaps say "Was **G**" or list the donor use.
 
 ## 1. Projects and settings
 
@@ -33,7 +36,7 @@ An item can carry two marks, for example **L, G**: a deferral exists, but a dono
 - Read text variables. **I**: `ProjectFile.text_variables`, `Project.text_variables`.
 - Read other `.kicad_pro` content (net classes, ERC and DRC settings, board setup, BOM presets). **I** as raw JSON only: `ProjectFile.data`. No typed read.
 - Edit and save `.kicad_pro`. **P**: `ProjectFile.save()`, `save_as()` raise `OperationNotImplementedError`. **L**: [#98](https://github.com/plocher/kicad-primitives/issues/98) (save); typed settings edit is deferred on `docs/projects.md`.
-- Edit net classes and net-class assignments. **Q**: no typed read or edit and no placeholder; part of `.kicad_pro` editing.
+- Edit net classes and net-class assignments. **Q (open)**: no typed read or edit and no placeholder; part of `.kicad_pro` editing. Typed `.kicad_pro` content is under discussion (owner, 2026-12-12).
 - Read `kicad_common.json` (path variables, auto-backup). **I**: `Settings.load(path)`, `Settings.empty(path)`, `path_variables`, `auto_backup`, `data`.
 - Save `kicad_common.json`. **P**: `Settings.save()`, `save_as()`. **L**: [#98](https://github.com/plocher/kicad-primitives/issues/98).
 - Find the configuration directory and KiCad version. **I**: `settings.config_home_hint()`, `default_config_base()`, `versioned_config_dirs()`, `kicad_cli_version()`; `kicad.kicad_version()`, `kicad.config_dir()`.
@@ -42,8 +45,8 @@ An item can carry two marks, for example **L, G**: a deferral exists, but a dono
 - Save the project's documents. **I**: `Project.save()`, `Schematic.save()`.
 - Save the project under a new name or directory. **I**: `Project.save_as()` (bounded relocation profile; ADR 0011 D8 note records the differences from KiCad).
 - Archive the project (KiCad "Archive Project", ZIP backups). **I**: `Project.backup(destination, size_limit_bytes=None)`.
-- Unarchive a project. **Q**: no call, ticket, or placeholder. No donor use found.
-- New project from a template (KiCad project templates). **Q**: level 0 has `empty(path)` for each loaded kind, but no project-level create and no template support. No donor use found.
+- Unarchive a project. **X**: out of scope for 1.0 (owner, 2026-12-12). No donor use found.
+- New project from a template (KiCad project templates). **X**: out of scope for 1.0 (owner, 2026-12-12). Level 0 has `empty(path)` for each loaded kind. No donor use found.
 - Project lock. **I**: `Project.open()`, `close()`, `lock_status()`, `lock_targets`; level 0 `kicad_primitives.locks`. A package lock for libraries: **L** (ADR 0010 D7).
 - Local history (`.history`, Git-backed). **L**: [#58](https://github.com/plocher/kicad-primitives/issues/58), [#59](https://github.com/plocher/kicad-primitives/issues/59), [#60](https://github.com/plocher/kicad-primitives/issues/60).
 - Changed-on-disk check, validity check, backup as separate calls. **I**: `changed_on_disk()`, `validate()` on each model; `SymbolLibrary.backup()`.
@@ -60,8 +63,8 @@ An item can carry two marks, for example **L, G**: a deferral exists, but a dono
 - Title block. **I**: `TitleBlock` on sheet files.
 - Wires, junctions, labels (local, global, hierarchical), no-connects, sheet edges. **I**: geometry and electrical-structure read.
 - Embedded library symbols (`lib_symbols`). **I**: `EmbeddedSymbol`.
-- Buses, bus entries, bus aliases, net-class directives, graphic shapes, text boxes, tables, images, rule areas. **Q**: kept as opaque content; no typed read and no placeholder. No donor use found.
-- Embedded files (fonts, datasheets inside the file). **Q**: kept as opaque content. kDoctor reads an embedded `.kicad_wks` (base64 and Zstandard, `poc/services/embedded_wks_service.py`); that is pathfinding code.
+- Buses, bus entries, bus aliases, net-class directives, graphic shapes, text boxes, tables, images, rule areas. **Q (open)**: kept as opaque content; no typed read and no placeholder. No donor use found. Under discussion (owner, 2026-12-12).
+- Embedded files (fonts, datasheets inside the file). **Q (open)**: under discussion (owner, 2026-12-12). Kept as opaque content. kDoctor reads an embedded `.kicad_wks` (base64 and Zstandard, `poc/services/embedded_wks_service.py`); that is pathfinding code.
 
 ### Hierarchy and instances
 
@@ -82,21 +85,21 @@ An item can carry two marks, for example **L, G**: a deferral exists, but a dono
 - Update symbols from library for the whole schematic; change symbols. **I** as a client sequence over `update_from_library`. Structural differences raise.
 - Assign footprints (CvPcb), `.cmp` back-import. **I** as `set_attribute("Footprint", ...)`. CvPcb filtering logic: **X**, application workflow (ADR 0008).
 - Canonical-token check for created and changed nodes. **L**: [#85](https://github.com/plocher/kicad-primitives/issues/85) (task; a test gate, not API).
-- Upgrade the file format (`sch upgrade`). **G**: Railroad uses `kicad-cli sch upgrade --force` on copies as a check (`Railroad/SPCoast/edits/2026-10-19-processor-node.py`). The package writes format `20260306` only for edits and has no upgrade call.
+- Upgrade the file format (`sch upgrade`). **X**: out of scope for 1.0; its job is to bring pre-10 files to KiCad 10 (owner, 2026-12-12). Railroad uses `kicad-cli sch upgrade --force` on copies as a check (`Railroad/SPCoast/edits/2026-10-19-processor-node.py`). The package writes format `20260306` only for edits and has no upgrade call.
 
 ### Checks and outputs
 
 - ERC on the project. **I**: `Project.erc()` (pending snapshot).
 - ERC on one sheet file. **P**: `SheetFile.erc()` raises (document-only ERC is not a complete design).
-- ERC exclusions and severities edit. **Q**: read in reports; no edit. Part of `.kicad_pro` editing.
+- ERC exclusions and severities edit. **Q (open)**: read in reports; no edit. Part of typed `.kicad_pro` content, under discussion (owner, 2026-12-12).
 - Netlist, KiCad S-expression format. **I**: `Project.netlist()`; exchange `Netlist.load`, `export_netlist`, `obtain_netlist`.
-- Netlist, other formats (`kicadxml`, `cadstar`, `orcadpcb2`, `spice`, `spicemodel`, `pads`, `allegro`). **L**: deferred on `docs/netlist.md`; no ticket.
+- Netlist, other formats (`kicadxml`, `cadstar`, `orcadpcb2`, `spice`, `spicemodel`, `pads`, `allegro`). **L**: deferred on `docs/netlist.md`; no ticket. Not in 1.0 (owner, 2026-12-12: low-use exports out of scope for 1.0).
 - Compare connectivity before and after an edit. **I**: `Netlist ==`, `connectivity_sets()`.
 - Live connectivity without an export (trace). **L**: ADR 0006 deferral.
 - SVG export, full hierarchy. **I**: `Project.export_svgs(output_dir)`.
 - SVG plot options (page selection, theme, black and white). **L**: deferred on `docs/schematics.md`. kproj uses `--pages 1` (root page only, `kproj/src/kproj/services/schematic_exporter.py`); a client can take the root page from the full set.
-- PDF export. **G**: kproj `SchematicExporter.export_pdf` runs `sch export pdf` (`schematic_exporter.py:140`). The survey lists it. No call, ticket, or placeholder.
-- DXF, HPGL, PostScript plots. **Q**: no donor use found.
+- PDF export. **1.0**: implement in 1.0 beside SVG (owner, 2026-12-12). Was **G**: kproj `SchematicExporter.export_pdf` runs `sch export pdf` (`schematic_exporter.py:140`).
+- DXF, HPGL, PostScript plots. **X**: out of scope for 1.0 (owner, 2026-12-12). No donor use found.
 - BOM export (`sch export bom`, `python-bom`). **X** for BOM file generation: consumer product logic (ADR 0006 standing exclusions). The data for a BOM is **I** (placed-symbol read).
 
 ## 3. Symbol libraries
@@ -110,8 +113,8 @@ An item can carry two marks, for example **L, G**: a deferral exists, but a dono
 - Unit split and restructure; body styles beyond existing ones. **L**: ADR 0006 reconciliation post-1.0 TBD.
 - SVG export. **I**: `SymbolLibrary.export_svgs(...)`.
 - Save, save-as, native `.bak` backup, validate, changed-on-disk. **I**.
-- Upgrade the library format (`sym upgrade`). **G**: Railroad uses `kicad-cli sym upgrade --force` on copies (same script as above). The package writes `20251024` only and has no upgrade call.
-- Legacy `.lib` and `.dcm` read. **Q**: ADR 0001 says older formats are read-only "when cheap"; `.lib` is a different, non-S-expression format.
+- Upgrade the library format (`sym upgrade`). **X**: out of scope for 1.0 (owner, 2026-12-12; see `sch upgrade`). Railroad uses `kicad-cli sym upgrade --force` on copies (same script as above). The package writes `20251024` only and has no upgrade call.
+- Legacy `.lib` and `.dcm` read. **X**: legacy formats are out of scope for 1.0 (owner, 2026-12-12). ADR 0001 says older formats are read-only "when cheap"; `.lib` is a different, non-S-expression format.
 - Database libraries (`.kicad_dbl`) and HTTP libraries (`.kicad_httplib`). **L**: rows are stored, not interpreted (`docs/tables.md`, "remote and plugin resolution" deferred).
 - Import from other tools (Altium, Eagle, CADSTAR, EasyEDA, and others). **X**: the Eagle conversion product is deferred in AGENTS.md (Defer list) and conversion is consumer product logic (ADR 0006).
 - Symbol checker (KiCad "Check Symbol"). **Q**: `validate()` checks write validity, not KiCad's library lint. FieldUnit-Subdivision `tools/contract/lint_symbol_fields.py` lints fields; that is consumer policy.
@@ -125,7 +128,7 @@ An item can carry two marks, for example **L, G**: a deferral exists, but a dono
 - Pad, graphics, and geometry editing. **L**: ADR 0006 deferral (footprint definition editing).
 - 3D model references in a footprint. **X**: 3D models are out of scope until requested (ADR 0002).
 - SVG export of footprints (`fp export svg`). **L**: deferred on `docs/footprint-libraries.md`. No donor use found.
-- Upgrade the library format (`fp upgrade`). **Q**: no donor use found; same question as `sym upgrade`.
+- Upgrade the library format (`fp upgrade`). **X**: out of scope for 1.0 (owner, 2026-12-12; see `sch upgrade`).
 - Footprint lineage compare (placed footprint against the library). **X** as compare logic: consumer logic (`docs/footprint-libraries.md`). The board-side update is **L**: [#107](https://github.com/plocher/kicad-primitives/issues/107).
 - Footprint wizards. **X**: KiCad plugin Python runtime (ADR 0006 standing exclusion).
 - Legacy `.mod` and foreign libraries (Altium `.PcbLib`, Eagle `.lbr`, gEDA). **X**: conversion product (AGENTS.md Defer list).
@@ -146,15 +149,15 @@ An item can carry two marks, for example **L, G**: a deferral exists, but a dono
 
 - Load a board; make an empty one; version, generator, title block, origins. **I**: `Board.load`, `Board.empty`.
 - Placed footprints: reference, value, `lib_id`, placement, side, layer, attributes, flags, sheet provenance, pads. **I**: `Board.footprints`, `PlacedFootprint`.
-- Pad nets, tracks and vias, zones, net classes, layer stack, board outline, dimensions, groups, text. **Q**: "not owned yet (later read facts)" on `docs/pcbs.md`; no ticket and no placeholder.
+- Pad nets, tracks and vias, zones, net classes, layer stack, board outline, dimensions, groups, text. **Q (open)**: under discussion (owner, 2026-12-12). "Not owned yet (later read facts)" on `docs/pcbs.md`; no ticket and no placeholder.
 
 ### Edit and create
 
 - Board geometry editing (place, move, route, zones). **L**: ADR 0006 deferral.
 - Update a placed footprint from its library. **L**: [#107](https://github.com/plocher/kicad-primitives/issues/107).
-- Update PCB from schematic (forward annotation); update schematic from PCB (back annotation). **Q**: no call, ticket, or placeholder. These are KiCad's core cross-document operations. No donor use found.
+- Update PCB from schematic (forward annotation); update schematic from PCB (back annotation). **L**: deferred past 1.0 as a focused later effort, a level-1 or level-2 mechanism that keeps the two in-memory models in sync, with many options (owner, 2026-12-12). No API in 1.0. No donor use found.
 - Zone fill. **I** in part: `Project.drc(refill_zones=True)` fills on the stage for the check only. A saved fill: **X** as donor practice, because jBOM fills through `pcbnew` in its plugin (`jbom/plugin/zone_filler.py`), and plugin Python is out of scope (ADR 0006).
-- Board upgrade (`pcb upgrade`). **Q**: no donor use found.
+- Board upgrade (`pcb upgrade`). **X**: out of scope for 1.0 (owner, 2026-12-12; see `sch upgrade`).
 - Custom design rules `.kicad_dru`. **P**: `placeholders.DesignRules`. DRC already stages the file when present.
 
 ### Checks and fabrication outputs
@@ -162,16 +165,16 @@ An item can carry two marks, for example **L, G**: a deferral exists, but a dono
 - DRC, with optional schematic parity. **I**: `Project.drc(schematic_parity=False, refill_zones=False)`.
 - Gerbers. **I**: `Project.export_gerbers(output_dir, layers=None, protel_extensions=True)`.
 - Drill files and maps. **I**: `Project.export_drill(output_dir, separate_plated=False, map_format=None)`.
-- IPC-D-356 netlist. **G**: jBOM `gerber_service.py:350` runs it when `include_netlist` is set. See the donor defect below.
+- IPC-D-356 netlist. **1.0**: implement in 1.0 beside gerbers and drill (owner, 2026-12-12). Was **G**: jBOM `gerber_service.py:350` runs it when `include_netlist` is set. See the donor defect below.
 - Position files (`pcb export pos`). **L**: deferred on `docs/pcbs.md`; no ticket. jBOM makes CPL files from board data (consumer product logic, **X**); the board read it needs is **I**.
-- IPC-2581, ODB++, GenCAD, board statistics. **Q**: no donor use found.
-- PCB plots: PDF, SVG, DXF, PostScript. **Q**: no donor use found.
-- Specctra DSN export and SES import (external autorouter). **Q**: no donor use found.
+- IPC-2581, ODB++, GenCAD, board statistics. **X**: out of scope for 1.0 (owner, 2026-12-12). No donor use found.
+- PCB plots: PDF, SVG, DXF, PostScript. **X**: out of scope for 1.0 (owner, 2026-12-12). No donor use found.
+- Specctra DSN export and SES import (external autorouter). **X**: out of scope for 1.0 (owner, 2026-12-12). No donor use found.
 
 ### 3D
 
-- 3D render to PNG or JPEG (`pcb render`). **L, G**: deferred on `docs/pcbs.md`; kproj uses it (`kproj/src/kproj/services/pcb_exporter.py:128`). No placeholder.
-- STEP export. **L, G**: deferred on `docs/pcbs.md`; kproj uses it (`pcb_exporter.py:145`). No placeholder. ADR 0002 excludes "3D models" until requested; whether STEP and render count as 3D models is Question 3.
+- 3D render to PNG or JPEG (`pcb render`). **L**: deferred past 1.0 (owner, 2026-12-12), as on `docs/pcbs.md`. kproj uses it (`kproj/src/kproj/services/pcb_exporter.py:128`).
+- STEP export. **L**: deferred past 1.0 (owner, 2026-12-12), as on `docs/pcbs.md`. kproj uses it (`pcb_exporter.py:145`).
 - Other 3D exports (STEPZ, BREP, XAO, GLB, VRML, STL, PLY, U3D, 3D PDF) and IDF. **X**: 3D models out of scope until requested (ADR 0002).
 
 ### Import
@@ -187,7 +190,7 @@ An item can carry two marks, for example **L, G**: a deferral exists, but a dono
 ## 8. Design blocks
 
 - `design-block-lib-table`. **P** (see section 5).
-- Design-block libraries (`.kicad_blocks` directories) and blocks (`.kicad_block` directories): read, place, update, unlink. **G** for the file kinds: kDoctor `poc/services/design_block_service.py` reads blocks and block drift, and `poc/unlink_design_block.py` unlinks one. These are pathfinding scripts. ADR 0010 D3 lists only the table, so the two directory kinds have no placeholder.
+- Design-block libraries (`.kicad_blocks` directories) and blocks (`.kicad_block` directories): read, place, update, unlink. **L**: deferred past 1.0 as a focused later effort; design blocks were fragile in early 10.x releases (owner, 2026-12-12). No placeholder in 1.0. kDoctor `poc/services/design_block_service.py` reads blocks and block drift, and `poc/unlink_design_block.py` unlinks one. These are pathfinding scripts. ADR 0010 D3 lists only the table, so the two directory kinds have no placeholder.
 
 ## 9. Jobsets
 
@@ -197,7 +200,7 @@ An item can carry two marks, for example **L, G**: a deferral exists, but a dono
 ## 10. Simulation
 
 - SPICE model attributes on symbols (`Sim.*`). **I** as ordinary attributes (read and set).
-- Run a simulation, read results, workbooks (`.wbk`), SPICE netlist export. **Q**: no ADR names simulation. No donor use found.
+- Run a simulation, read results, workbooks (`.wbk`), SPICE netlist export. **X**: out of scope for 1.0 (owner, 2026-12-12). No donor use found.
 
 ## 11. Plugins, scripting, and the IPC API
 
@@ -214,20 +217,22 @@ An item can carry two marks, for example **L, G**: a deferral exists, but a dono
 
 ## Donor defect found
 
-jBOM runs `kicad-cli pcb export ipc356` (`jBOM/src/jbom/services/gerber_service.py:359`). KiCad 10.0.1 has no such subcommand; its name is `ipcd356` (`kicad-cli pcb export --help`). The jBOM call fails on KiCad 10. Per AGENTS.md this is donor debt, not package policy. If the owner adds IPC-D-356 to the package, the package call uses the KiCad 10 name.
+jBOM runs `kicad-cli pcb export ipc356` (`jBOM/src/jbom/services/gerber_service.py:359`). KiCad 10.0.1 has no such subcommand; its name is `ipcd356` (`kicad-cli pcb export --help`). The jBOM call fails on KiCad 10. Per AGENTS.md this is donor debt, not package policy. The planned 1.0 IPC-D-356 export uses the KiCad 10 name.
 
 ## Gaps (donor use, no call and no placeholder)
 
-1. Schematic PDF export (kproj).
-2. PCB 3D render to PNG (kproj); deferred on `docs/pcbs.md` but no placeholder.
-3. PCB STEP export (kproj); deferred on `docs/pcbs.md` but no placeholder.
-4. IPC-D-356 netlist export (jBOM, optional step).
-5. `sch upgrade` and `sym upgrade` (Railroad one-off scripts, used as a check on copies).
-6. Design-block library and block file kinds (kDoctor pathfinding).
+The review found six. The owner decisions give each a status:
+
+1. Schematic PDF export (kproj): planned for 1.0.
+2. PCB 3D render to PNG (kproj): deferred past 1.0.
+3. PCB STEP export (kproj): deferred past 1.0.
+4. IPC-D-356 netlist export (jBOM, optional step): planned for 1.0.
+5. `sch upgrade` and `sym upgrade` (Railroad one-off scripts): out of scope for 1.0.
+6. Design-block library and block file kinds (kDoctor pathfinding): deferred past 1.0.
 
 ## Questions for the owner
 
-The note marks these **Q** or **G**. It does not decide them.
+The questions as the review asked them. The owner's answers are in the next section.
 
 1. **Schematic PDF export.** Add `Project.export_pdf(...)` in 1.0, add a placeholder, or leave it to the consumer? kproj uses it today.
 2. **IPC-D-356.** Add it beside gerbers and drill in 1.0 (it is a fabrication output), add a placeholder, or leave it out? jBOM uses it as an option.
@@ -242,3 +247,15 @@ The note marks these **Q** or **G**. It does not decide them.
 11. **Other exports with no donor use** (schematic DXF, HPGL, PostScript; PCB PDF, SVG, DXF, PostScript; IPC-2581, ODB++, GenCAD, statistics; Specctra DSN and SES; other netlist formats). Is "post-1.0, add on request" the status for all of them?
 12. **Project templates and unarchive.** Post-1.0, or out of scope?
 13. **Legacy formats** (`.lib`, `.dcm`, legacy `.sch`, `.mod`). Is "read-only when cheap" (ADR 0001) a 1.0 promise for any of them?
+
+## Owner decisions (2026-12-12)
+
+Source: the owner's comment on [PR #109](https://github.com/plocher/kicad-primitives/pull/109). The rows above carry the resulting marks.
+
+- **Schematic PDF and IPC-D-356 exports (Q1, Q2):** implement both in 1.0, beside SVG and beside gerbers and drill. Tickets follow.
+- **PCB render and STEP (Q3):** deferred past 1.0.
+- **Format upgrade, `sch`, `sym`, `fp`, and `pcb upgrade` (Q4):** out of scope for 1.0. Its job is to bring pre-10 files to KiCad 10.
+- **Design-block directories (Q5):** deferred past 1.0, as a focused later effort. Design blocks were fragile in early 10.x releases; jBOM and kDoctor found many blocking issues with them.
+- **Forward and back annotation (Q6):** deferred past 1.0, as a focused later effort. It is a level-1 or level-2 mechanism that keeps the two in-memory models in sync, with many options and many ways to fail.
+- **Simulation, project templates and unarchive, legacy formats, low-use exports (Q10–Q13):** out of scope for 1.0.
+- **Untyped read areas (Q7–Q9):** open, under discussion with the owner. These are board nets, tracks, vias, zones, and stack-up; schematic buses, shapes, tables, and embedded files; and typed `.kicad_pro` content. The owner calls them a blind spot: secondary to the work so far, but critical when a design uses them. The rows are marked **Q (open)**.
