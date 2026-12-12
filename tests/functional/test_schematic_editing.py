@@ -74,6 +74,18 @@ class SchematicEditingTests(unittest.TestCase):
         self.assertEqual(symbol.attribute("MPN").value, "")
         self.assertEqual(self.path.read_bytes(), SOURCE)
 
+    def test_missing_mandatory_attribute_goes_before_user_attributes(self) -> None:
+        # KiCad writes mandatory fields first (#85).
+        symbol = self.schematic.symbol("R1")
+        symbol.set_attribute("Datasheet", "~")
+        source = self.schematic.to_bytes()
+        self.assertLess(
+            source.index(b'"Value" "10K"'), source.index(b'"Datasheet" "~"')
+        )
+        self.assertLess(
+            source.index(b'"Datasheet" "~"'), source.index(b'"Manufacturer"')
+        )
+
     def test_equal_value_is_exact_noop_and_edit_back_keeps_the_flag(self) -> None:
         symbol = self.schematic.symbol("R1")
         symbol.set_attribute("Value", "10K")

@@ -29,6 +29,7 @@ from ._erc_types import (
     ErcSnapshot,
     ErcViolation,
 )
+from ._kicad_order import PLACED_SYMBOL_FIELDS, field_rank, insert_after, int_cmp
 from ._svg_types import SchematicSvgError, SchematicSvgExport, SchematicSvgFile
 from ._symbol_parse import _leading_separator_start
 from ._symbol_persist import Fingerprint
@@ -561,8 +562,17 @@ class SheetFile:
             token = _atom(matches[0], 2)
             start, end, replacement = token.span.start, token.span.end, quote(value)
         else:
-            anchor = node.child_lists("property")[-1]
-            start = end = anchor.span.end
+            # KiCad writes mandatory fields first, then user fields.
+            properties = node.child_lists("property")
+            rank = field_rank(name, PLACED_SYMBOL_FIELDS)
+            ranks = [
+                field_rank(_atom(p, 1).value, PLACED_SYMBOL_FIELDS) for p in properties
+            ]
+            index = insert_after(ranks, rank, int_cmp)
+            anchor = properties[index if index is not None else 0]
+            start = end = (
+                anchor.span.end if index is not None else _before(before, anchor)
+            )
             replacement = _attribute_fragment(before, node, anchor, name, value)
         edited = before[:start] + replacement + before[end:]
         updated = _sheet_file_from_document(self.path, parse(edited))
@@ -921,6 +931,11 @@ def _attribute_fragment(
         f"{newline}{i1})"
         f"{newline}{indent})"
     )
+
+
+def _before(source: str, node: ListNode) -> int:
+    """Insertion point just before *node*'s leading separator."""
+    return _leading_separator_start(source, node.span.start)
 
 
 def _is_power_symbol(root: ListNode, symbol: PlacedSymbol) -> bool:
