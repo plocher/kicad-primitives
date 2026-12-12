@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Record a bounded KiCad 10 capability inventory against the 1.0 API: each capability by area marked implemented, placeholder, after 1.0, out of scope, or donor-used gap, with owner questions (`docs/review/kicad-1.0-scope-inventory-2026-12-12.md`; refs #62). Fix: `docs/kicad.md` still listed the project lock as later work after #94 landed.
+
 - Add the lock block and the project lock (#94; ADR 0010 D1, D3 item 5, D4; owner decisions 2026-12-12). Breaking, pre-1.0:
   - Add `kicad_primitives.locks`, the level-0 lock block for one file: `open(path, *, identity=None)` takes KiCad 10.0.7's lock (exclusive create of `~<name>.<ext>.lck`, compact JSON `hostname` and `username`, plus `token` and `pid`); `close(path, *, identity=None)` releases only this identity's lock; `lock_status(path)` reports any file's lock; `break_lock(info)` removes a lock only when called and only if it still matches `info`; `lock_file(path)`. `LockIdentity` (per-process `default()`: `"<login> (kicad-primitives)"`, real host, 128-bit token, process ID), `LockInfo` (holder facts, file time, and `stale` True/False/None), and `LockHeldError`. The package never removes a lock on its own. In a read-only directory `open` succeeds with no lock and returns `None`, as KiCad 10.0.7 does (owner, #94); saves there fail on their own.
   - Add `Project.open()` and `Project.close()`: the project lock over exactly KiCad's set, `Project.lock_targets` (the `.kicad_pro`, `<name>.kicad_sch`, and the `.kicad_pcb` when present), all or nothing. Add `Project.lock_status()`, a holder record per covered file. No save consults a lock.

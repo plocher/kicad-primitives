@@ -21,7 +21,7 @@ The package remains pre-alpha (`0.0.0` informational).
 - **Supported, `LoadedFootprintLibrary`:** `LoadedFootprintLibrary.load(path)`; `contents`, `path`, `name`, `footprint(name)`, `footprints`, `is_modified`, `rename(old, new)`, `save(name)`, `delete(name)`.
 - **Supported, tables and registration:** `root.scope_of(table)`; `coll.add(library, nickname=None, *, table)` ([Register a library](#register-a-library)). A level-0 table carries no membership; the root keeps it.
 - **Defined, explicit failure:** `add` of a second project, of a project that is already in a root, or of a project whose loaded libraries or nested tables are other objects for the root's files (`ValueError`).
-- **Later work:** the project lock, `open()` and `close()` (#94).
+- **Project lock:** `Project.open()` and `Project.close()` are on the project, not on the root ([locks.md](locks.md), #94).
 
 ## Begin and load
 
