@@ -123,10 +123,13 @@ library.save()               # Bare write to the loaded path. Checks nothing.
 # Not saving `other` is how to abandon its import: drop the model.
 ```
 
+`create_symbol(name, extends=None)` writes KiCad 10's new symbol: the flags (`exclude_from_sim no`, `in_bom yes`, `on_board yes`, `in_pos_files yes`, `duplicate_pin_numbers_are_jumpers no`) for a root symbol, the five mandatory attributes with empty values, and `embedded_fonts no`. In a derived symbol an empty mandatory attribute inherits the parent's value, as KiCad's `LIB_SYMBOL::Flatten` does; `resolve` follows that rule.
+New symbols (`create_symbol`, `copy_symbol`, `copy_symbol_from`) go where KiCad's save puts them: by inheritance depth, then by name in code-point order. `rename_symbol` moves the renamed symbol to that place, because the symbol is in the rename's scope. Other symbols never move.
+
 `Symbol.set_attribute(name, value)` creates a missing declared attribute, updates a different value, or preserves equal-value bytes exactly.
-`add_attribute` inserts a new declared attribute after the last attribute (or after `extends`/name when none exist).
+`add_attribute` inserts a new declared attribute where KiCad's save puts it: mandatory attributes in KiCad's order (Reference, Value, Footprint, Datasheet, Description), then other attributes after the last one, before the legacy `ki_locked`, `ki_keywords`, and `ki_fp_filters` attributes.
 Optional `private=True` writes the KiCad private modifier.
-Inserted nodes use a minimal `(at 0 0 0)` body and match the symbol's newline and indent style when the definition is multi-line; compact single-line symbols stay single-line.
+Inserted nodes are KiCad 10's form: `(at 0 0 0)`, `(show_name no)`, `(do_not_autoplace no)`, and the default 1.27 mm font; Footprint, Datasheet, and Description are hidden. They match the symbol's newline and indent style when the definition is multi-line; compact single-line symbols stay single-line.
 `delete_attribute` removes one unambiguous declared attribute and its leading separator.
 
 `Symbol.body(unit, body_style)` selects a declared body.
@@ -140,7 +143,8 @@ Duplicate pin numbers on the same body fail on insert; ambiguous numbers fail on
 Graphics **B anchors** (not full artwork-editor parity):
 `ensure_body` creates an empty `(unit, body_style)` body when missing (no-op when present).
 Prefer **unit 0** for shared boxes/text instead of copying the same artwork into every placed unit.
-`SymbolBody.add_rectangle` and `add_text` insert minimal geometry and text on that body and return live handles.
+`SymbolBody.add_rectangle` and `add_text` insert geometry and text on that body and return live handles. A new rectangle has KiCad's default stroke and no fill; new text and new pin names and numbers have the default 1.27 mm font.
+New pins, rectangles, and text go where KiCad's save puts them: shapes, then text, then pins; shapes and text by position, pins by number (KiCad's `StrNumCmp`), then position. Existing items never move. So a new handle can come before older handles in `rectangles` and `texts`; the older handles stay valid.
 `SymbolBody.rectangles` and `texts` return live `SymbolRectangle` and `SymbolText` handles in source order.
 `SymbolRectangle.set(start=, end=)` changes start and/or end points.
 `SymbolText.set(text=, x=, y=, rotation=)` changes the text value, position, and/or rotation.
@@ -305,3 +309,17 @@ All package no-op bytes and edit deltas passed. Four installed libraries normali
 KiCad trims leading Description whitespace, so the successful probes do not introduce leading whitespace when the original Description is empty.
 The production editor preserves the literal requested value; it does not run KiCad or promise KiCad normalization stability for arbitrary values.
 These are bounded library-level observations, not project connectivity, ERC, or universal format compatibility proof.
+
+### KiCad canonical-token gate
+
+`tests/verify_kicad_tokens.py` is the opt-in gate for write contract part 1 (ADR 0003 amendment 2026-11-11): each created or changed node is what KiCad itself writes. It needs `kicad-cli`; the normal suite does not run it.
+
+```bash
+python tests/verify_kicad_tokens.py \
+  --output /private/tmp/kp-token-gate \
+  --kicad-cli /Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli
+```
+
+For each level-0 write, the gate re-saves a fixture copy with KiCad to get a canonical base, runs the operation and saves, re-saves a copy of the output with KiCad (`kicad-cli sym upgrade --force`), and compares the two files as token streams without whitespace or comments. Zero differences passes. The only allowed differences are listed in the gate with a reason and an exact matcher, and the gate prints each one when it applies. Today there is one reason: a model that `SymbolLibrary.empty` creates names the package as its `generator` and `generator_version`. `--case NAME` runs one case; `results.json` in the output directory records every case.
+
+Cases: `SymbolLibrary.empty`, `create_symbol` (with and without `extends`), `set_attribute` and `add_attribute` (with `private`), `delete_attribute`, `ensure_body`, `add_pin`, `add_rectangle`, `add_text`, the pin, rectangle, and text `set` and `delete`, `rename_symbol`, `copy_symbol`, `delete_symbol`, and `copy_symbol_from`. The gate does not repeat what `verify_symbol_libraries.py` proves (byte preservation on real libraries).

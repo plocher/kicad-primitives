@@ -216,6 +216,9 @@ class SymbolLibrary:
     def create_symbol(self, name: str, *, extends: str | None = None) -> None:
         """Insert a new empty top-level symbol in this library.
 
+        The symbol is KiCad 10's new symbol (flags, the five mandatory
+        attributes with empty values, ``embedded_fonts``), at the place KiCad's
+        save puts it: by inheritance depth, then name. Other symbols do not move.
         Optional ``extends`` must name an existing symbol in the same library.
         Duplicate names and read-only formats fail without changing memory or disk.
         """
@@ -225,6 +228,9 @@ class SymbolLibrary:
 
     def rename_symbol(self, old_name: str, new_name: str) -> None:
         """Rename one symbol, rewrite body names, and update in-library extends.
+
+        The renamed symbol moves to the place KiCad's save puts it (inheritance
+        depth, then name); other symbols do not move.
 
         Equal names are a no-op. Missing/duplicate targets and read-only formats
         fail without changing memory or disk.

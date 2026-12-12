@@ -280,19 +280,24 @@ class SymbolBody:
         """Insert a rectangle on this body and return its live handle."""
         self._check()
         library = self._symbol._library
-        library._accept_source(
-            _symbol_parse.insert_rectangle(
-                library._source,
-                self._symbol.name,
-                self.unit,
-                self.body_style,
-                start_x=start[0],
-                start_y=start[1],
-                end_x=end[0],
-                end_y=end[1],
-            )
+        updated, index = _symbol_parse.insert_rectangle(
+            library._source,
+            self._symbol.name,
+            self.unit,
+            self.body_style,
+            start_x=start[0],
+            start_y=start[1],
+            end_x=end[0],
+            end_y=end[1],
         )
-        return self._rectangles[-1]
+        view = updated.symbol(self._symbol.name).body(self.unit, self.body_style)
+        # KiCad's order can put the new rectangle before others: place its
+        # handle at the same ordinal so the refresh maps every handle.
+        handle = SymbolRectangle(self, view.rectangles[index])
+        old = self._rectangles
+        self._rectangles = old[:index] + (handle,) + old[index:]
+        library._accept_source(updated)
+        return handle
 
     def add_text(
         self, text: str, *, x: float, y: float, rotation: float = 0.0
@@ -300,19 +305,22 @@ class SymbolBody:
         """Insert text on this declared body and return its live handle."""
         self._check()
         library = self._symbol._library
-        library._accept_source(
-            _symbol_parse.insert_body_text(
-                library._source,
-                self._symbol.name,
-                self.unit,
-                self.body_style,
-                text,
-                x=x,
-                y=y,
-                rotation=rotation,
-            )
+        updated, index = _symbol_parse.insert_body_text(
+            library._source,
+            self._symbol.name,
+            self.unit,
+            self.body_style,
+            text,
+            x=x,
+            y=y,
+            rotation=rotation,
         )
-        return self._texts[-1]
+        view = updated.symbol(self._symbol.name).body(self.unit, self.body_style)
+        handle = SymbolText(self, view.texts[index])
+        old = self._texts
+        self._texts = old[:index] + (handle,) + old[index:]
+        library._accept_source(updated)
+        return handle
 
 
 _Handle = TypeVar("_Handle", "SymbolRectangle", "SymbolText")
@@ -326,8 +334,8 @@ def _refresh_graphics(
 ) -> tuple[_Handle, ...]:
     """Map handles by ordinal within one body.
 
-    Package edits keep ordinals stable: inserts append and handle deletes remove
-    their handle first. A count drop without that cannot be mapped safely, so all
+    Package edits keep ordinals stable: an insert places its new handle at the
+    new ordinal first, and a handle delete removes its handle first. A count drop without that cannot be mapped safely, so all
     old handles become stale instead of guessing.
     """
     if len(views) < len(old):

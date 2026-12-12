@@ -158,6 +158,13 @@ class AttributeInsertDeleteTests(unittest.TestCase):
             b'(property "Description" "old")\r\n'
             b'    (property "Role" "DEVICE"\r\n'
             b"      (at 0 0 0)\r\n"
+            b"      (show_name no)\r\n"
+            b"      (do_not_autoplace no)\r\n"
+            b"      (effects\r\n"
+            b"        (font\r\n"
+            b"          (size 1.27 1.27)\r\n"
+            b"        )\r\n"
+            b"      )\r\n"
             b"    )",
             1,
         )
@@ -360,8 +367,20 @@ class PinEditTests(unittest.TestCase):
                 b"      (pin input line\r\n"
                 b"        (at 5.08 0 180)\r\n"
                 b"        (length 2.54)\r\n"
-                b'        (name "B")\r\n'
-                b'        (number "2")\r\n'
+                b'        (name "B"\r\n'
+                b"          (effects\r\n"
+                b"            (font\r\n"
+                b"              (size 1.27 1.27)\r\n"
+                b"            )\r\n"
+                b"          )\r\n"
+                b"        )\r\n"
+                b'        (number "2"\r\n'
+                b"          (effects\r\n"
+                b"            (font\r\n"
+                b"              (size 1.27 1.27)\r\n"
+                b"            )\r\n"
+                b"          )\r\n"
+                b"        )\r\n"
                 b"      )\r\n"
                 b"    )\r\n"
                 b'    (symbol "Part_1_2"'
@@ -820,9 +839,10 @@ class SymbolLifecycleTests(unittest.TestCase):
         self.assertEqual(dest_path.read_bytes(), dest_original)
         dest.save()
         reopened = SymbolLibrary.load(dest_path)
+        # New symbols go where KiCad's save puts them: depth, then name.
         self.assertEqual(
             [s.name for s in reopened.symbols],
-            ["Keep", "ImportedRoot", "Root", "Child"],
+            ["ImportedRoot", "Keep", "Root", "Child"],
         )
 
     def test_copy_symbol_from_via_the_root_model(self) -> None:
@@ -877,3 +897,73 @@ class SymbolLifecycleTests(unittest.TestCase):
         with self.assertRaises(UnsupportedOperationError):
             library.delete_symbol("A")
         self.assertEqual(library.to_bytes(), original)
+
+
+class KiCadOrderAndFormTests(unittest.TestCase):
+    """Created nodes are KiCad 10's form, at the place KiCad's save puts them (#85)."""
+
+    def setUp(self) -> None:
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "Example.kicad_sym"
+        self.path.write_bytes(
+            b"(kicad_symbol_lib\n"
+            b"\t(version 20251024)\n"
+            b'\t(symbol "B"\n'
+            b'\t\t(property "Reference" "U")\n'
+            b'\t\t(property "Value" "B")\n'
+            b'\t\t(symbol "B_1_1"\n'
+            b"\t\t\t(rectangle (start 0 0) (end 1 1))\n"
+            b'\t\t\t(pin input line (at 0 0 0) (length 1) (name "A") (number "5"))\n'
+            b"\t\t)\n"
+            b"\t)\n"
+            b'\t(symbol "D"\n'
+            b"\t)\n"
+            b")\n"
+        )
+
+    def test_create_symbol_writes_mandatory_fields_in_sorted_place(self) -> None:
+        library = SymbolLibrary.load(self.path)
+        library.create_symbol("C")
+        library.create_symbol("A_Child", extends="B")
+        self.assertEqual([s.name for s in library.symbols], ["B", "C", "D", "A_Child"])
+        names = [a.name for a in library.symbol("C").attributes]
+        self.assertEqual(
+            names, ["Reference", "Value", "Footprint", "Datasheet", "Description"]
+        )
+        # An empty mandatory field in a derived symbol inherits, as in KiCad.
+        resolved = library.resolve("A_Child")
+        self.assertEqual(resolved.attribute("Reference").value, "U")
+        self.assertEqual(resolved.attribute("Reference").origin_symbol, "B")
+
+    def test_rename_moves_only_the_renamed_symbol(self) -> None:
+        library = SymbolLibrary.load(self.path)
+        before = library.to_bytes()
+        library.rename_symbol("B", "E")
+        self.assertEqual([s.name for s in library.symbols], ["D", "E"])
+        library.rename_symbol("E", "F")  # already in place: only the names change
+        self.assertEqual([s.name for s in library.symbols], ["D", "F"])
+        self.assertEqual(len(library.to_bytes()), len(before))
+
+    def test_new_body_items_go_to_kicad_order_and_handles_stay_mapped(self) -> None:
+        library = SymbolLibrary.load(self.path)
+        body = library.symbol("B").body(1, 1)
+        old = body.rectangles[0]
+        new = body.add_rectangle(start=(-2, 0), end=(-1, 1))
+        self.assertIs(body.rectangles[0], new)
+        self.assertIs(body.rectangles[1], old)
+        self.assertEqual((old.start_x, new.start_x), (0, -2))
+        body.add_text("T", x=0, y=0)
+        body.add_pin("2", "P", "passive", x=9, y=0)
+        source = library.to_bytes()
+        order = [
+            source.index(token)
+            for token in (
+                b"(start -2",
+                b"(start 0",
+                b'(text "T"',
+                b'(number "2"',
+                b'"5")',
+            )
+        ]
+        self.assertEqual(order, sorted(order))
