@@ -30,6 +30,7 @@ from ._footprint_types import (
     _select_attribute,
     unique_pad_count,
 )
+from ._kicad_order import FOOTPRINT_FIELDS, field_rank, insert_after, int_cmp
 
 WRITE_VERSION = 20260206
 _FOOTPRINT_TYPES = frozenset({"smd", "through_hole"})
@@ -298,10 +299,19 @@ def replace_attribute(
     return updated
 
 
-def _insertion_anchor(root: ListNode) -> tuple[int, ListNode | None]:
+def _insertion_anchor(
+    source: str, root: ListNode, name: str
+) -> tuple[int, ListNode | None]:
+    """Where KiCad's save puts field *name*: mandatory fields first, in order."""
     attributes = root.child_lists("property")
     if attributes:
-        return attributes[-1].span.end, attributes[-1]
+        rank = field_rank(name, FOOTPRINT_FIELDS)
+        ranks = [field_rank(_atom(p, 1).value, FOOTPRINT_FIELDS) for p in attributes]
+        index = insert_after(ranks, rank, int_cmp)
+        if index is not None:
+            return attributes[index].span.end, attributes[index]
+        start = _symbol_parse._leading_separator_start(source, attributes[0].span.start)
+        return start, attributes[0]
     for head in _PRELUDE:
         node = _one(root, head)
         if node is not None:
@@ -347,7 +357,7 @@ def insert_attribute(
             f"{source.name}: attribute {attribute_name!r} already declared"
         )
     before = source.document.source
-    insert_at, style_anchor = _insertion_anchor(source.root)
+    insert_at, style_anchor = _insertion_anchor(before, source.root, attribute_name)
     fragment = _attribute_fragment(
         before, source.root, style_anchor, attribute_name, value
     )

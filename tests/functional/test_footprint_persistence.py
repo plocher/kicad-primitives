@@ -108,6 +108,13 @@ class AttributeEditTests(PersistenceCase):
         self.assertEqual(footprint.attribute("MPN").layer, "F.Fab")
         self.assertEqual([a.name for a in footprint.attributes][-1], "MPN")
 
+    def test_missing_mandatory_attribute_goes_before_user_attributes(self) -> None:
+        # KiCad writes mandatory fields first (#85).
+        footprint = self.load("R_0603")
+        footprint.set_attribute("Datasheet", "~")
+        names = [a.name for a in footprint.attributes]
+        self.assertEqual(names, ["Reference", "Value", "Datasheet", "KiLib_Generator"])
+
     def test_add_and_delete_attribute_are_exact_deltas(self) -> None:
         footprint = self.load("R_0603")
         with self.assertRaises(UnsupportedOperationError):

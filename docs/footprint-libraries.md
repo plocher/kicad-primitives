@@ -100,7 +100,7 @@ Work on a disposable copy while trying the recipe.
 ```python
 footprint = Footprint.load("/path/to/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod")
 footprint.set_attribute("Value", "R_0603")          # create if absent, update if different, no-op if equal
-footprint.add_attribute("MPN", "RC0603FR-0710KL")   # create only; hidden, on F.Fab, new UUID
+footprint.add_attribute("MPN", "RC0603FR-0710KL")   # create only; hidden, on F.Fab, new UUID, in KiCad's field order
 footprint.delete_attribute("MPN")
 assert footprint.is_modified
 preview = footprint.to_bytes()      # No disk write.

@@ -106,6 +106,23 @@ def body_item_cmp(
     return 0
 
 
+# Mandatory fields that KiCad writes first, in this order, before user fields
+# (SCH_SYMBOL and FOOTPRINT field order; footprints have no Footprint field).
+PLACED_SYMBOL_FIELDS = ("reference", "value", "footprint", "datasheet", "description")
+FOOTPRINT_FIELDS = ("reference", "value", "datasheet", "description")
+
+
+def field_rank(name: str, mandatory: Sequence[str]) -> int:
+    """KiCad's save rank of field *name*: mandatory fields first, in order."""
+    key = name.casefold()
+    return mandatory.index(key) if key in mandatory else len(mandatory)
+
+
+def int_cmp(first: int, second: int) -> int:
+    """Three-way compare for plain ranks."""
+    return (first > second) - (first < second)
+
+
 def insert_after(keys: Sequence[K], new: K, cmp: Callable[[K, K], int]) -> int | None:
     """Index of the last existing key that KiCad saves before or with *new*.
 

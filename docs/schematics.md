@@ -100,7 +100,7 @@ Names must be nonempty strings. Values must be strings. Neither may contain NUL.
 Empty values are valid.
 
 Updates replace only the value token and preserve existing presentation.
-New attributes are KiCad 10's form at the symbol position: `(hide yes)`, `(show_name no)`, `(do_not_autoplace no)`, and the default 1.27 mm font.
+New attributes are KiCad 10's form at the symbol position: `(hide yes)`, `(show_name no)`, `(do_not_autoplace no)`, and the default 1.27 mm font. A new mandatory attribute goes after the mandatory attributes before it in KiCad's order (Reference, Value, Footprint, Datasheet, Description); other new attributes go after the last attribute.
 Other source, including cached definitions, flags, instances, UUIDs, and opaque nodes, stays unchanged.
 Each successful edit reparses the source before another edit.
 The setter never writes files or runs KiCad.
