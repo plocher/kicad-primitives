@@ -6,7 +6,7 @@
 A project is an association of loaded files: the project file, the sheet files, the project symbol and footprint library tables, and the board.
 `Project.begin(...)` joins parts that are already loaded. It loads no files. `Project.load(ref)` loads the parts and calls `begin`.
 A project works alone and resolves only its own library tables. `root.add(project)` joins it to a `KiCad` root ([kicad.md](kicad.md)); then the project tables go over the global tables.
-A project has no close, no `discard()`, no `on_close`, and no `with`. A client that drops a project loses its unsaved edits. `open` and `close` will take and release KiCad's project lock ([#94](https://github.com/plocher/kicad-primitives/issues/94)).
+A project model has no `discard()`, no `on_close`, and no `with`. A client that drops a project loses its unsaved edits. `project.open()` and `project.close()` take and release KiCad's project lock, and do nothing else ([The project lock](#the-project-lock)).
 `project.save()` writes the project's documents (today, the whole schematic) and does nothing else.
 `project.backup()` archives the files on disk now. `project.save_as()` writes a copy and rebinds to it.
 None of these operations runs KiCad, checks a lock, or verifies connectivity. Those are client choices.
@@ -17,10 +17,9 @@ The package remains pre-alpha (`0.0.0` informational).
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** `Project.load(ref)`; `Project.begin(project_file, sheets, symbol_table, footprint_table, *, board=None)`; root sheet files from `top_level_sheets`; read-only `text_variables`; the `Schematic`; `symbol_table`, `footprint_table`, `symbol_tables`, `footprint_tables`, `symbol_libraries`, and `footprint_libraries`; `save()` and `is_modified`; `backup()`; `save_as()`; lock queries; pending-snapshot `erc()`, `netlist()`, and `export_svgs()`; `board`, `drc()`, `export_gerbers()`, and `export_drill()` ([pcbs.md](pcbs.md)). Level 0: `ProjectFile.load(path)` and `ProjectFile.empty(path)` with `path`, `top_level_sheets`, `text_variables`, and `data`.
+- **Supported:** `Project.load(ref)`; `Project.begin(project_file, sheets, symbol_table, footprint_table, *, board=None)`; root sheet files from `top_level_sheets`; read-only `text_variables`; the `Schematic`; `symbol_table`, `footprint_table`, `symbol_tables`, `footprint_tables`, `symbol_libraries`, and `footprint_libraries`; `save()` and `is_modified`; `backup()`; `save_as()`; the project lock (`open()`, `close()`, `lock_status()`, `lock_targets`, `lock_file`); pending-snapshot `erc()`, `netlist()`, and `export_svgs()`; `board`, `drc()`, `export_gerbers()`, and `export_drill()` ([pcbs.md](pcbs.md)). Level 0: `ProjectFile.load(path)` and `ProjectFile.empty(path)` with `path`, `top_level_sheets`, `text_variables`, and `data`.
 - **Defined, explicit failure:** no or several `*.kicad_pro` files; a missing root or child sheet file; parts that `begin` cannot join; save-as outside the bounded relocation profile. The file kinds with no loader yet raise `FileKindNotImplementedError` (see [File kinds with no loader yet](#file-kinds-with-no-loader-yet)).
 - **Defined, explicit failure (level 0):** `ProjectFile.save()` and `ProjectFile.save_as(path)` exist and raise `OperationNotImplementedError` before they touch the disk (owner, 2026-12-08). `ProjectFile` has no edit operations yet; `Project.save_as()` rewrites the project file bytes itself.
-- **1.0 work in progress:** the project lock, `open()` and `close()` ([#94](https://github.com/plocher/kicad-primitives/issues/94)).
 - **Deferred:** sheet instances and per-instance data ([#79](https://github.com/plocher/kicad-primitives/issues/79)); `.kicad_pro` settings editing; variants; Git `.history` interoperability ([#58–60](https://github.com/plocher/kicad-primitives/issues/58)); PCB editing.
 
 ## Load a project
@@ -160,9 +159,9 @@ if project.netlist() == before:
     project.save()
 ```
 
-## No close
+## No close of the model
 
-A project is a model, and a model has no close ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D1, D6).
+A project is a model, and a model has no close ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D1, D6). `project.close()` releases the project lock only; it keeps the model and its edits.
 To keep edits, call `save()`. To drop them, drop the project, or call `schematic.revert()`.
 The sheet files that a project joined are level-0 models; they work on their own, also after a client drops the project.
 
@@ -258,17 +257,39 @@ for name, value in project.text_variables.items():
 The `text_variables` object is a read-only `str`→`str` map.
 Absence, `{}`, and `null` give an empty map. Non-string entries are skipped.
 
-## Locks
+## The project lock
 
-Native KiCad uses `~` plus the full original filename plus `.lck`, for example `~Demo.kicad_pro.lck` and `~Demo.kicad_sch.lck`.
-`lock_file` is the Project Manager lock path.
-`is_locked` is true when a native lock exists for the project file, a root sheet file, the PCB, or any loaded sheet file. A dangling link counts.
-Locks are queries, not guards: no package write consults them (ADR 0009).
-A client that wants a lock policy checks `is_locked` before it writes.
-The package never acquires, deletes, or judges a peer lock. The donor `<basename>.lck` guess is not an alias.
-The native construction is pinned at
-[lockfile.h:54–55](https://github.com/KiCad/kicad-source-mirror/blob/2db9e5a72b7cf1e71bb8dff5257a88d4b41f812f/include/lockfile.h#L54-L55)
-and [wildcards_and_files_ext.cpp:126–127](https://github.com/KiCad/kicad-source-mirror/blob/2db9e5a72b7cf1e71bb8dff5257a88d4b41f812f/common/wildcards_and_files_ext.cpp#L126-L127).
+```python
+from kicad_primitives.locks import LockHeldError
+
+try:
+    project.open()                     # every covered file, or none
+except LockHeldError as exc:
+    print(exc.info.target, exc.info.username, exc.info.stale)
+else:
+    ...                                # edit and save as usual
+    project.close()
+
+for path, holder in project.lock_status().items():
+    print(path.name, holder and holder.username)
+```
+
+The project lock is built from the level-0 lock block ([locks.md](locks.md)). It covers exactly KiCad 10.0.7's set, `lock_targets`:
+
+- the `.kicad_pro`;
+- the root schematic that KiCad's editor opens: `<name>.kicad_sch` in the project directory. KiCad opens that file also when `top_level_sheets` names other files (`kicad/tools/kicad_manager_control.cpp:784-790` at tag `10.0.7`), so the package locks it and not each top-level sheet;
+- the `.kicad_pcb` when the project has a board.
+
+Child sheet files are not covered; KiCad locks none in a project session.
+
+- `project.open(*, identity=None)` takes each covered lock with `locks.open`. It is all or nothing: when one file has another holder's lock, it releases the locks that this call took and raises `LockHeldError` for that file. A lock that this identity held before the call stays. A lock file that cannot be made raises the `OSError`, also all or nothing.
+- `project.close(*, identity=None)` releases each covered lock that is this identity's. Another holder's lock stays. A project that is not open is no error.
+- `project.lock_status()` returns a `dict` from each covered file to its `LockInfo`, or `None` when the file has no lock.
+- `lock_file` is the project file's lock path, `~<name>.kicad_pro.lck`.
+
+`open` and `close` load nothing, save nothing, and keep the model's edits.
+No package write consults a lock ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md)): `save()`, `backup()`, and `save_as()` work while any holder has the lock. A client that wants a lock policy checks `lock_status()` or calls `open()` before it writes.
+The package never removes a lock on its own; see [locks.md](locks.md#query-and-break) for `break_lock`.
 
 ## File kinds with no loader yet
 
@@ -299,7 +320,7 @@ When a real model lands, its class moves to the module of its area. The board mo
 - Board editing remains unsupported ([pcbs.md](pcbs.md)).
 - Sheet instances and per-instance data are #79 work.
 - A root holds one project, as KiCad has one active project. To work with two projects at once, use two roots ([kicad.md](kicad.md#add-a-project)).
-- No project lock yet: `open()` and `close()` are #94.
+- The project lock is KiCad 10.0.7's file-only lock; KiCad master's operating-system lock is not taken or probed ([locks.md](locks.md#limits)).
 - No connectivity check, lock policy, or backup policy runs inside a primitive.
 - Save-as supports the bounded profile above, not arbitrary relocation layouts.
 
@@ -311,6 +332,7 @@ When a real model lands, its class moves to the module of its area. The board mo
 - `InvalidLibraryTableError`: `Project.load` of an invalid project table.
 - `TypeError`: `Project.begin` with a part of the wrong type.
 - `FileNotFoundError`: `ProjectFile.load` of a missing file.
+- `LockHeldError`: `open()` found another holder's lock on a covered file.
 - `OperationNotImplementedError` (a `NotImplementedError`): `ProjectFile.save()` and `ProjectFile.save_as()`.
 - `FileKindNotImplementedError` (an `OperationNotImplementedError`): `load` or `empty` on a placeholder.
 - `ProjectBackupError` (an `OSError`): unsafe backup destination, member, or archive.
@@ -325,7 +347,7 @@ Donor gates from jBOM project discovery, context, and variables tests are in `te
 `Project.begin`, `Project.load`, the add to a root, and the ADR 0010 D4 worked example (both ways): `tests/functional/test_project_model.py`.
 Save, no close, and revert gates: `tests/functional/test_project_lifecycle.py`.
 Backup gates: `tests/functional/test_project_backup.py`. Save-as gates, with the project tables as owned documents and in a root: `tests/functional/test_project_save_as.py`.
-Lock query gates: `tests/functional/test_project_write_lock.py`.
+Project lock gates: `tests/functional/test_project_lock.py`; the level-0 lock block and the native check are on [locks.md](locks.md#tests).
 `ProjectFile` and placeholder gates: `tests/functional/test_level0_files.py`. `tests/unit/test_one_reader.py` proves that `Project` and the table code read `.kicad_pro` through `ProjectFile`.
 The normal suite needs no KiCad install or donor checkout:
 
