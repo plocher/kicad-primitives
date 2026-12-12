@@ -31,6 +31,7 @@ Dependency rules are in [ADR 0005](docs/adr/0005-distribution-and-versioning.md)
 - [The KiCad root](docs/kicad.md) — `KiCad.begin` / `KiCad.load`, `root.add(project)`, and library collections with project tables over global tables
 - [PCBs](docs/pcbs.md) — the level-0 `Board` read model, `Project.drc()`, and gerber and drill exports
 - [Connectivity and netlist exchange](docs/netlist.md) — `Project.netlist()` on pending source; parse kicadsexpr `.net` files; obtain/export via private `kicad-cli`
+- [Locks](docs/locks.md) — the level-0 lock block (`locks.open` / `locks.close`, `lock_status`, `break_lock`) and the project lock (`Project.open` / `Project.close`)
 - [`CONTEXT.md`](CONTEXT.md) — capability and release terminology
 - [`docs/kicad-services-survey-2026-10-12.md`](docs/kicad-services-survey-2026-10-12.md) — founding survey
 - [Wayfinder map #1](https://github.com/plocher/kicad-primitives/issues/1) — package design decisions
@@ -88,6 +89,7 @@ Implemented services today:
 - `kicad_primitives.tables` — one table file per `LibraryTable` with localized row edits and `table.add`; pure `uri_to_path` / `path_to_uri`; `find_libraries` ([usage](docs/tables.md)).
 - `kicad_primitives.kicad.KiCad` — the level-1 root: `KiCad.begin` / `KiCad.load`, global tables with nested includes, `add(project)` / `load_project(ref)` with project tables over global tables, and `symbol_libraries` / `footprint_libraries` by nickname or path ([usage](docs/kicad.md)).
 - `kicad_primitives.pcbs.Board` — one `.kicad_pcb` file: placed footprints, pads, title block, and origins; project-owned `Project.drc()`, `export_gerbers()`, and `export_drill()` through private `kicad-cli` ([usage](docs/pcbs.md)).
+- `kicad_primitives.locks` — KiCad 10.0.7's `~<name>.<ext>.lck` lock for one file: `open`, `close`, `lock_status`, `break_lock`, with a per-process identity and a staleness report; `Project.open()` / `Project.close()` take KiCad's project set all or nothing ([usage](docs/locks.md)).
 - `kicad_primitives.netlist` — kicadsexpr netlist **exchange** parse and obtain/export; project-owned obtain is `Project.netlist()` ([usage](docs/netlist.md)).
 Board editing and the remaining TOC areas are not implemented yet. Live connectivity and pin-to-pin trace without an export are deferred past 1.0.
 PCB editing follows the same high-level patterns as schematic and library editing.

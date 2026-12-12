@@ -150,7 +150,7 @@ def main() -> None:
                 if p.is_file()
             }
             (root / "~cpNode-IOX.kicad_pro.lck").touch()
-            assert project.is_locked
+            assert project.lock_status()[project.project_file] is not None
             for path in original:
                 path.chmod(0o444)
             root.chmod(0o555)

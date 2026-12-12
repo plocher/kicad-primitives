@@ -369,7 +369,7 @@ class ProjectSaveAsTests(SaveAsCase):
     def test_native_peer_lock_is_a_query_not_a_save_as_guard(self) -> None:
         project = Project.load(self.pro)
         project.lock_file.write_bytes(b"native peer")
-        self.assertTrue(project.is_locked)
+        self.assertIsNotNone(project.lock_status()[project.project_file])
         project.save_as(self.destination, "New")
         self.assertTrue((self.destination / "New.kicad_sch").is_file())
         self.assertEqual(self.pro.read_bytes(), _JSON)

@@ -74,7 +74,7 @@ def main() -> None:
         assert project.netlist(kicad_cli=cli) == before
         lock = sch.with_name(f"~{sch.name}.lck")
         lock.write_bytes(b"controlled native peer lock")
-        assert project.is_locked  # A query only; the client decides.
+        assert project.lock_status()[sch] is not None  # A query; the client decides.
         lock.unlink()
         project.save()
         assert sch.read_bytes() == pending

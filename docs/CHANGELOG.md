@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add the lock block and the project lock (#94; ADR 0010 D1, D3 item 5, D4; owner decisions 2026-12-12). Breaking, pre-1.0:
+  - Add `kicad_primitives.locks`, the level-0 lock block for one file: `open(path, *, identity=None)` takes KiCad 10.0.7's lock (exclusive create of `~<name>.<ext>.lck`, compact JSON `hostname` and `username`, plus `token` and `pid`); `close(path, *, identity=None)` releases only this identity's lock; `lock_status(path)` reports any file's lock; `break_lock(info)` removes a lock only when called and only if it still matches `info`; `lock_file(path)`. `LockIdentity` (per-process `default()`: `"<login> (kicad-primitives)"`, real host, 128-bit token, process ID), `LockInfo` (holder facts, file time, and `stale` True/False/None), and `LockHeldError`. The package never removes a lock on its own.
+  - Add `Project.open()` and `Project.close()`: the project lock over exactly KiCad's set, `Project.lock_targets` (the `.kicad_pro`, `<name>.kicad_sch`, and the `.kicad_pcb` when present), all or nothing. Add `Project.lock_status()`, a holder record per covered file. No save consults a lock.
+  - Remove `Project.is_locked`. Its candidate set (every root and child sheet file) was wider than what KiCad locks; use `Project.lock_status()`.
+  - Add the opt-in native check `tests/verify_locks.py` (kicad-cli leaves a package lock unchanged, and the package refuses kicad-cli's own lock).
+  (`docs/locks.md`, `docs/projects.md`)
+
 - Add the PCB area: board read, project DRC, and gerber and drill exports (#34). Breaking, pre-1.0:
   - Add `kicad_primitives.pcbs.Board`, the level-0 model of one `.kicad_pcb` file. It replaces the `Board` placeholder in the ADR 0010 D3 file table (removed from `kicad_primitives.placeholders`). `Board.load(path)` and `Board.empty(path)`; `version`, `generator`, `generator_version`, `title_block`, `aux_origin`, `grid_origin`, and `footprints`; `to_bytes()`, `changed_on_disk()`, a bare `save()`, and `save_as(path)`. No open, close, or `on_close`. The board has no edit operations, so a save rewrites the same bytes. A future format raises `UnsupportedOperationError`; older formats read the legacy `module` and `fp_text` forms.
   - Add `PlacedFootprint`: reference, value, `lib_id` (the board FPID), uuid, layer, side, placement, `locked`, `footprint_type`, `flags`, `attributes`, the sheet provenance, and pads. The `Footprint` attribute is reported as an attribute beside `lib_id`, not merged into it. One footprint-node reader now serves `Footprint` and `Board`, and one title-block reader serves sheet files and boards (`TitleBlock` is the same type in both modules).

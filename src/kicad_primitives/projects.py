@@ -22,6 +22,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, NoReturn
 
+from . import locks
 from ._not_implemented import OperationNotImplementedError
 from ._snapshot_types import ProjectSnapshot, SnapshotDocument
 from .kicad import (
@@ -31,6 +32,7 @@ from .kicad import (
     _table_set_of,
     _TableSet,
 )
+from .locks import LockIdentity, LockInfo
 from .tables import InvalidLibraryTableError, LibraryTable, LibraryType
 
 if TYPE_CHECKING:
@@ -167,8 +169,9 @@ class Project:
     :meth:`begin` (joins loaded parts, loads no files) or :meth:`load`
     (loads the parts, then calls :meth:`begin`). A project works alone and
     resolves only its own tables; after ``KiCad.add(project)`` its tables
-    go over the root's global tables. A project has no close: a client
-    that drops it loses its unsaved edits.
+    go over the root's global tables. A model has no close: a client that
+    drops a project loses its unsaved edits. :meth:`open` and
+    :meth:`close` are the project lock, and do nothing else (ADR 0010).
     """
 
     def __init__(
@@ -695,8 +698,67 @@ class Project:
 
     @property
     def lock_file(self) -> Path:
-        """Native Project Manager lock path: ``~<full-project-filename>.lck``."""
-        return _native_lock_path(self.project_file)
+        """KiCad's project lock path: ``~<name>.kicad_pro.lck``."""
+        return locks.lock_file(self.project_file)
+
+    @property
+    def lock_targets(self) -> tuple[Path, ...]:
+        """The files that the project lock covers: exactly KiCad 10.0.7's set.
+
+        The ``.kicad_pro``, the root schematic that KiCad's editor opens
+        (``<name>.kicad_sch`` in the project directory, also when
+        ``top_level_sheets`` names other files), and the ``.kicad_pcb`` when
+        the project has a board. Child sheet files are not covered.
+        """
+        targets = [self.project_file, self._directory / f"{self.base_name}.kicad_sch"]
+        if self.pcb_file is not None:
+            targets.append(self.pcb_file)
+        return tuple(targets)
+
+    def lock_status(self) -> dict[Path, LockInfo | None]:
+        """Report the lock on each file in :attr:`lock_targets`.
+
+        A query: each value is the holder record of
+        :func:`kicad_primitives.locks.lock_status`, or ``None`` when that
+        file has no lock. No package write consults it (ADR 0010).
+        """
+        return {path: locks.lock_status(path) for path in self.lock_targets}
+
+    def open(self, *, identity: LockIdentity | None = None) -> None:
+        """Take the project lock: every file in :attr:`lock_targets`.
+
+        Built from :func:`kicad_primitives.locks.open`; it does nothing else
+        (no load, no save). All or nothing: when one lock is held by another
+        holder, it releases the locks that this call took and raises. A lock
+        that this identity held before the call stays.
+
+        Raises:
+            LockHeldError: a covered file is locked by another holder; its
+                ``info`` names the file and the holder.
+            OSError: a lock file cannot be made.
+        """
+        who = identity if identity is not None else LockIdentity.default()
+        taken: list[Path] = []
+        try:
+            for path in self.lock_targets:
+                before = locks.lock_status(path)
+                locks.open(path, identity=who)
+                if before is None or before.token != who.token:
+                    taken.append(path)
+        except BaseException:
+            for path in reversed(taken):
+                locks.close(path, identity=who)
+            raise
+
+    def close(self, *, identity: LockIdentity | None = None) -> None:
+        """Release the project lock; do nothing else.
+
+        Each file in :attr:`lock_targets` loses its lock when the lock is
+        *identity*'s (default ``LockIdentity.default()``). Another holder's
+        lock stays. A project that is not open is no error.
+        """
+        for path in self.lock_targets:
+            locks.close(path, identity=identity)
 
     def _library_tables(self) -> _TableSet:
         """The table set this project resolves through: its own, or its root's."""
@@ -715,43 +777,12 @@ class Project:
         self._symbol_table = symbol_table
         self._footprint_table = footprint_table
 
-    def _lock_candidates(self) -> tuple[Path, ...]:
-        sources = [self.project_file, *self._root_files]
-        if self.pcb_file is not None:
-            sources.append(self.pcb_file)
-        sources.extend(document.path for document in self._schematic.files)
-        return tuple(dict.fromkeys(_native_lock_path(path) for path in sources))
-
-    def _present_locks(self) -> tuple[Path, ...]:
-        present: list[Path] = []
-        for path in self._lock_candidates():
-            try:
-                path.lstat()
-            except FileNotFoundError:
-                continue
-            present.append(path)
-        return tuple(present)
-
-    @property
-    def is_locked(self) -> bool:
-        """True when any known native project, sheet, or PCB peer lock is present.
-
-        Presence means KiCad may hold unsaved state for these files. This is a
-        query, not a guard: no package write consults it (ADR 0009, ADR 0011
-        D9). A client that wants a lock policy checks it before writing.
-        """
-        return bool(self._present_locks())
-
     def schematic(self) -> Schematic:
         """Return the project's whole schematic: every sheet tree, joined in begin."""
         return self._schematic
 
 
 _BEGIN = object()
-
-
-def _native_lock_path(source: Path) -> Path:
-    return source.with_name(f"~{source.name}.lck")
 
 
 def _find_project_file(directory: Path) -> Path:

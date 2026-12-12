@@ -2,7 +2,8 @@
 
 ``project.save()`` saves the project's documents (the whole schematic) and
 nothing else: it runs no KiCad, writes no backup, and checks no lock. A
-project has no close, discard, ``on_close``, or ``with`` (ADR 0010 D6).
+project model has no discard, ``on_close``, or ``with`` (ADR 0010 D6); its
+``open`` and ``close`` are the project lock only.
 """
 
 import errno
@@ -62,9 +63,16 @@ class ProjectLifecycleTests(ProjectCase):
         project = Project.load(self.pro)
         project.schematic().files[0].symbol("R1").attribute("Value")
         self.assertEqual(self.snapshot(), before)
-        for name in ("open", "close", "discard", "is_closed", "on_close"):
+        for name in ("discard", "is_closed", "on_close"):
             self.assertFalse(hasattr(project, name), name)
         self.assertFalse(hasattr(project, "__enter__"))
+        # open and close are the project lock (#94): they keep the model's
+        # edits and write no project file.
+        project.schematic().files[0].symbol("R1").set_attribute("Value", "22K")
+        project.open()
+        project.close()
+        self.assertTrue(project.is_modified)
+        self.assertEqual(self.snapshot(), before)
         from kicad_primitives import projects
 
         for name in ("ProjectLifecycleError", "ProjectUnsavedError", "OnClose"):

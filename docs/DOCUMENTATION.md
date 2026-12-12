@@ -34,6 +34,7 @@ pages. Do not leave public behavior only in chatty module comments.
   - `docs/kicad.md` — `kicad_primitives.kicad` (the level-1 root and library collections)
   - `docs/pcbs.md` — `kicad_primitives.pcbs` (the board) and the project's DRC and fab exports
   - `docs/netlist.md` — Connectivity: `Project.netlist()` and `kicad_primitives.netlist` exchange
+  - `docs/locks.md` — `kicad_primitives.locks` (the level-0 lock block) and the project lock
 - New areas get `docs/<area>.md` (or a clear section on an existing page if the
   surface is a thin extension of that area).
 - Link the page from `README.md` when the surface is first offered.
