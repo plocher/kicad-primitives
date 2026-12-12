@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Amend ADR 0006, the 1.0 bar (owner, 2026-12-12; #62, #84): a bounded set of level-0 schematic item edits with pin-change queries and repair edits; a complete PCB reader checked against KiCad, with `Board.empty()` and placed-footprint field edits as the writer; schematic PDF and IPC-D-356 exports; an audit of every shipped level-0 edit. (`docs/adr/0006-1.0-capability-and-releasability-bar.md`)
+
 - Audit every shipped level-0 edit beside the content the package reads as opaque (#113). No edit changed a byte outside its scope, so no package code changes. Add real-KiCad fixtures with buses, bus entries, a bus alias, shapes, a table, a text box, a rule area, a net-class flag, net classes, and an embedded file (schematic); `extends`, alternates, and jumper groups (symbol library); zones, models, groups, net ties, and private layers (footprints); a nested table and row flags (table); stack-up, tracks, vias, and zones (board). Add `tests/functional/test_level0_edit_audit.py` (byte gate per edit) and the opt-in native gate `tests/verify_level0_edit_audit.py` (KiCad netlist before and after, KiCad load, KiCad re-save equal outside the scope). The pin-move cases of `EmbeddedSymbol.update_from_library` are recorded for #84; the swap refuses them today. (`docs/review/level0-edit-audit-2026-12-12.md`)
 
 - Add the KiCad canonical-token gate and fix the defects it found (#85; ADR 0003 amendment 2026-11-11, write contract part 1). Breaking, pre-1.0:
