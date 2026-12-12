@@ -37,7 +37,7 @@ new = Board.empty("/path/to/new/new.kicad_pcb")     # no disk access
 
 `Board.load(path)` reads one file. A path that does not end with `.kicad_pcb` raises `ValueError`. A missing file raises `FileNotFoundError`. A file that is not one valid board raises `InvalidBoardError`. A format newer than KiCad 10.0.1 (`20260206`) raises `UnsupportedOperationError`. Older formats are read when the facts are in the file: the legacy `module` node and the `fp_text reference` and `fp_text value` forms.
 
-`Board.empty(path)` makes a minimal KiCad 10 board with no footprints. KiCad 10.0.1 loads it.
+`Board.empty(path)` makes an empty KiCad 10 board as KiCad writes one: the header, general settings, paper, KiCad's default layer stack, and its default setup and plot settings. It has no footprints.
 
 Through the project:
 
@@ -163,3 +163,17 @@ python tests/verify_board_reports.py --kicad-cli /path/to/kicad-cli --project /p
 ```
 
 It compares the DRC findings with a direct `kicad-cli` run on a separate copy, checks the gerber and drill files, and checks that the project directory did not change.
+
+### KiCad canonical-token gate
+
+`tests/verify_kicad_tokens.py` is the opt-in gate for write contract part 1 (ADR 0003 amendment 2026-11-11): each created or changed node is what KiCad itself writes. It needs `kicad-cli`; the normal suite does not run it.
+
+```bash
+python tests/verify_kicad_tokens.py \
+  --output /private/tmp/kp-token-gate \
+  --kicad-cli /Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli
+```
+
+For each level-0 write, the gate re-saves a fixture copy with KiCad to get a canonical base, runs the operation and saves, re-saves a copy of the output with KiCad (`kicad-cli pcb upgrade --force`), and compares the two files as token streams without whitespace or comments. Zero differences passes. The only allowed differences are listed in the gate with a reason and an exact matcher, and the gate prints each one when it applies. Today there is one reason: a model that `Board.empty` creates names the package as its `generator` and `generator_version`. `--case NAME` runs one case; `results.json` in the output directory records every case.
+
+Case: `Board.empty`. The board has no edit operations yet.

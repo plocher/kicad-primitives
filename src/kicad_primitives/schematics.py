@@ -905,10 +905,20 @@ def _attribute_fragment(
     step = "\t" if "\t" in indent else "  "
     at = symbol.child_lists("at")[0]
     x, y = _atom(at, 1).raw, _atom(at, 2).raw
+    # KiCad 10's form of a hidden placed-symbol field (sch_io_kicad_sexpr.cpp
+    # saveField): hide, show_name, and do_not_autoplace before effects.
+    i1, i2, i3 = indent + step, indent + step * 2, indent + step * 3
     return (
         f"{newline}{indent}(property {quote(name)} {quote(value)}"
-        f"{newline}{indent}{step}(at {x} {y} 0)"
-        f"{newline}{indent}{step}(effects (font (size 1.27 1.27)) (hide yes))"
+        f"{newline}{i1}(at {x} {y} 0)"
+        f"{newline}{i1}(hide yes)"
+        f"{newline}{i1}(show_name no)"
+        f"{newline}{i1}(do_not_autoplace no)"
+        f"{newline}{i1}(effects"
+        f"{newline}{i2}(font"
+        f"{newline}{i3}(size 1.27 1.27)"
+        f"{newline}{i2})"
+        f"{newline}{i1})"
         f"{newline}{indent})"
     )
 

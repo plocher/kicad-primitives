@@ -60,7 +60,14 @@ class SchematicEditingTests(unittest.TestCase):
         inserted = """
     (property "MPN" "résistor \\"A\\"\\\\B"
       (at 50 50 0)
-      (effects (font (size 1.27 1.27)) (hide yes))
+      (hide yes)
+      (show_name no)
+      (do_not_autoplace no)
+      (effects
+        (font
+          (size 1.27 1.27)
+        )
+      )
     )""".encode()
         self.assertEqual(first.replace(inserted, b""), SOURCE)
         symbol.set_attribute("MPN", "")

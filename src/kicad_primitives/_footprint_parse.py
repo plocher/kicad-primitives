@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
+from uuid import uuid4
 
 from lossless_sexpr import (
     AtomNode,
@@ -308,36 +309,25 @@ def _insertion_anchor(root: ListNode) -> tuple[int, ListNode | None]:
     return _atom(root, 1).span.end, None
 
 
+def _attribute_tree(name: str, value: str) -> _symbol_parse.Tree:
+    """A new hidden footprint field as KiCad 10 writes it, with a new UUID."""
+    return (
+        "property",
+        quote(name),
+        quote(value),
+        ("at", "0", "0", "0"),
+        ("layer", '"F.Fab"'),
+        ("hide", "yes"),
+        ("uuid", quote(str(uuid4()))),
+        ("effects", ("font", ("size", "1", "1"), ("thickness", "0.15"))),
+    )
+
+
 def _attribute_fragment(
     source: str, root: ListNode, style_anchor: ListNode | None, name: str, value: str
 ) -> str:
-    sample = source[root.span.start : root.span.end]
-    if "\n" not in sample:
-        return (
-            f' (property {quote(name)} {quote(value)} (at 0 0 0) (layer "F.Fab")'
-            " (hide yes) (effects (font (size 1 1) (thickness 0.15))))"
-        )
-    newline = _symbol_parse._line_ending(source)
-    if style_anchor is not None:
-        indent = _symbol_parse._indent_before(source, style_anchor.span.start)
-    else:
-        indent = _symbol_parse._indent_step("", sample)
-    if not indent:
-        indent = _symbol_parse._indent_step("", sample)
-    step = _symbol_parse._indent_step(indent, sample)
-    i1, i2, i3 = indent + step, indent + step * 2, indent + step * 3
-    return (
-        f"{newline}{indent}(property {quote(name)} {quote(value)}"
-        f"{newline}{i1}(at 0 0 0)"
-        f'{newline}{i1}(layer "F.Fab")'
-        f"{newline}{i1}(hide yes)"
-        f"{newline}{i1}(effects"
-        f"{newline}{i2}(font"
-        f"{newline}{i3}(size 1 1)"
-        f"{newline}{i3}(thickness 0.15)"
-        f"{newline}{i2})"
-        f"{newline}{i1})"
-        f"{newline}{indent})"
+    return _symbol_parse._fragment(
+        source, root, style_anchor, _attribute_tree(name, value)
     )
 
 
@@ -405,33 +395,43 @@ def renamed_source(source: ParsedFootprint, old_name: str, new_name: str) -> str
 
 
 def new_footprint_source(name: str, *, generator_version: str) -> bytes:
-    """Minimal KiCad 10 footprint: Reference, Value, no pads, no graphics."""
+    """Minimal KiCad 10 footprint, as KiCad's save writes a new one.
+
+    Reference, Value, and the hidden Datasheet and Description fields, each
+    with a new UUID; no pads and no graphics.
+    """
+
+    def field(
+        field_name: str, value: str, at: str, layer: str, hidden: bool, size: str
+    ) -> str:
+        hide = "\t\t(hide yes)\n" if hidden else ""
+        thickness = "\t\t\t\t(thickness 0.15)\n" if size == "1 1" else ""
+        return (
+            f"\t(property {quote(field_name)} {quote(value)}\n"
+            f"\t\t(at {at})\n"
+            f"\t\t(layer {quote(layer)})\n"
+            f"{hide}"
+            f"\t\t(uuid {quote(str(uuid4()))})\n"
+            "\t\t(effects\n"
+            "\t\t\t(font\n"
+            f"\t\t\t\t(size {size})\n"
+            f"{thickness}"
+            "\t\t\t)\n"
+            "\t\t)\n"
+            "\t)\n"
+        )
+
     return (
         f"(footprint {quote(name)}\n"
         f"\t(version {WRITE_VERSION})\n"
         '\t(generator "kicad_primitives")\n'
         f"\t(generator_version {quote(generator_version)})\n"
         '\t(layer "F.Cu")\n'
-        '\t(property "Reference" "REF**"\n'
-        "\t\t(at 0 -0.5 0)\n"
-        '\t\t(layer "F.SilkS")\n'
-        "\t\t(effects\n"
-        "\t\t\t(font\n"
-        "\t\t\t\t(size 1 1)\n"
-        "\t\t\t\t(thickness 0.15)\n"
-        "\t\t\t)\n"
-        "\t\t)\n"
-        "\t)\n"
-        f'\t(property "Value" {quote(name)}\n'
-        "\t\t(at 0 1 0)\n"
-        '\t\t(layer "F.Fab")\n'
-        "\t\t(effects\n"
-        "\t\t\t(font\n"
-        "\t\t\t\t(size 1 1)\n"
-        "\t\t\t\t(thickness 0.15)\n"
-        "\t\t\t)\n"
-        "\t\t)\n"
-        "\t)\n"
+        + field("Reference", "REF**", "0 -0.5 0", "F.SilkS", False, "1 1")
+        + field("Value", name, "0 1 0", "F.Fab", False, "1 1")
+        + field("Datasheet", "", "0 0 0", "F.Fab", True, "1.27 1.27")
+        + field("Description", "", "0 0 0", "F.Fab", True, "1.27 1.27")
+        + "\t(duplicate_pad_numbers_are_jumpers no)\n"
         "\t(embedded_fonts no)\n"
         ")\n"
     ).encode()

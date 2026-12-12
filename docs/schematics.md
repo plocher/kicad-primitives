@@ -100,7 +100,7 @@ Names must be nonempty strings. Values must be strings. Neither may contain NUL.
 Empty values are valid.
 
 Updates replace only the value token and preserve existing presentation.
-New attributes use a hidden 1.27 mm font at the symbol position.
+New attributes are KiCad 10's form at the symbol position: `(hide yes)`, `(show_name no)`, `(do_not_autoplace no)`, and the default 1.27 mm font.
 Other source, including cached definitions, flags, instances, UUIDs, and opaque nodes, stays unchanged.
 Each successful edit reparses the source before another edit.
 The setter never writes files or runs KiCad.
@@ -405,3 +405,17 @@ uv run python tests/verify_schematic_svg.py --kicad-cli /path/to/kicad-cli
 
 The editing gate checks that attribute edits leave `project.netlist()` equal, then saves.
 The restore gate checks exact source recovery and that the pin-type correction changes the exported pin types.
+
+### KiCad canonical-token gate
+
+`tests/verify_kicad_tokens.py` is the opt-in gate for write contract part 1 (ADR 0003 amendment 2026-11-11): each created or changed node is what KiCad itself writes. It needs `kicad-cli`; the normal suite does not run it.
+
+```bash
+python tests/verify_kicad_tokens.py \
+  --output /private/tmp/kp-token-gate \
+  --kicad-cli /Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli
+```
+
+For each level-0 write, the gate re-saves a fixture copy with KiCad to get a canonical base, runs the operation and saves, re-saves a copy of the output with KiCad (`kicad-cli sch upgrade --force`), and compares the two files as token streams without whitespace or comments. Zero differences passes. The only allowed differences are listed in the gate with a reason and an exact matcher, and the gate prints each one when it applies. Today there is one reason: a model that `SheetFile.empty` creates names the package as its `generator` and `generator_version`. `--case NAME` runs one case; `results.json` in the output directory records every case.
+
+Cases: `SheetFile.empty`, `PlacedSymbol.set_attribute` (update and create), `delete_attribute`, and `EmbeddedSymbol.update_from_library`.

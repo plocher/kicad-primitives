@@ -6,6 +6,7 @@ KiCad file, and no backup. ``changed_on_disk()`` is the separate check.
 """
 
 import os
+import re
 import shutil
 import stat
 import unittest
@@ -23,6 +24,11 @@ from kicad_primitives.footprints import (
 FIXTURE = (
     Path(__file__).resolve().parents[1] / "fixtures" / "footprints" / "Fixture.pretty"
 )
+
+
+def _mask_uuids(data: bytes) -> bytes:
+    """Replace each UUID value with ``U``, for byte checks of new nodes."""
+    return re.sub(rb'\(uuid "[0-9a-f-]{36}"\)', b'(uuid "U")', data)
 
 
 class PersistenceCase(unittest.TestCase):
@@ -83,6 +89,7 @@ class AttributeEditTests(PersistenceCase):
             b"\t\t(at 0 0 0)\n"
             b'\t\t(layer "F.Fab")\n'
             b"\t\t(hide yes)\n"
+            b'\t\t(uuid "U")\n'
             b"\t\t(effects\n"
             b"\t\t\t(font\n"
             b"\t\t\t\t(size 1 1)\n"
@@ -95,7 +102,8 @@ class AttributeEditTests(PersistenceCase):
         start = self.original.index(anchor)
         end = self.original.index(b"\n\t)", start) + len(b"\n\t)")
         expected = self.original[:end] + inserted + self.original[end:]
-        self.assertEqual(footprint.to_bytes(), expected)
+        # A new field gets a new UUID, as KiCad writes one (#85).
+        self.assertEqual(_mask_uuids(footprint.to_bytes()), expected)
         self.assertEqual(footprint.attribute("MPN").hidden, True)
         self.assertEqual(footprint.attribute("MPN").layer, "F.Fab")
         self.assertEqual([a.name for a in footprint.attributes][-1], "MPN")
@@ -127,11 +135,11 @@ class AttributeEditTests(PersistenceCase):
         footprint = self.load("Compact")
         footprint.set_attribute("Note", "n")
         self.assertEqual(
-            footprint.to_bytes(),
+            _mask_uuids(footprint.to_bytes()),
             compact.replace(
                 b"(at 0 0 0))",
                 b'(at 0 0 0)) (property "Note" "n" (at 0 0 0) (layer "F.Fab")'
-                b" (hide yes) (effects (font (size 1 1) (thickness 0.15))))",
+                b' (hide yes) (uuid "U") (effects (font (size 1 1) (thickness 0.15))))',
             ),
         )
         footprint.delete_attribute("Note")
