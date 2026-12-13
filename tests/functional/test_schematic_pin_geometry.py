@@ -201,6 +201,28 @@ class PlacedPinTransformTests(SheetCase):
         with self.assertRaises(UnsupportedSchematicOperationError):
             other.placed_pins(one.symbols[0])
 
+    def test_one_unresolved_symbol_does_not_block_another(self) -> None:
+        broken = _placed(
+            "20 0 0", reference="U9", uuid="99999999-9999-9999-9999-999999999999"
+        ).replace('"Test:PART"', '"Test:GONE"')
+        sheet = self.load(_sheet(_placed("0 0 0") + "\n" + broken))
+        self.assertEqual(len(sheet.placed_pins(sheet.symbol("U1"))), 2)
+        with self.assertRaises(InvalidSchematicError):
+            sheet.placed_pins(sheet.symbol("U9"))
+        with self.assertRaises(InvalidSchematicError):
+            sheet.items_at(0, 0)
+
+    def test_results_follow_edits_and_revert(self) -> None:
+        sheet = self.load(_sheet(_placed("0 0 0")))
+        old = sheet.symbols[0]
+        before = sheet.placed_pins(old)
+        old.set_attribute("MPN", "X")
+        self.assertEqual(sheet.placed_pins(old), before)
+        sheet.revert()
+        with self.assertRaises(UnsupportedSchematicOperationError):
+            sheet.placed_pins(old)
+        self.assertEqual(sheet.placed_pins(sheet.symbols[0]), before)
+
     def test_query_changes_no_byte(self) -> None:
         text = _sheet(_placed("0 0 90"))
         sheet = self.load(text)
