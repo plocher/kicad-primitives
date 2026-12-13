@@ -16,12 +16,18 @@ Sources, KiCad 10 (checked against kicad-cli 10.0.1 re-saves):
   y negated). Library pins compare their number with ``StrNumCmp``
   (``common/string_utils.cpp``), then their position.
 - Equal keys keep their file order (multiset insertion order).
+- Sheet-file items: ``SCH_IO_KICAD_SEXPR::Format``
+  (``eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:436-454``, 10.0.1)
+  puts the items of a screen in a multiset ordered by type
+  (``KICAD_T``, ``include/core/typeinfo.h:153-179``), then by ``KIID``
+  (``boost::uuids::uuid`` byte order, ``include/kiid.h:129``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from typing import TypeVar
+from uuid import UUID
 
 K = TypeVar("K")
 
@@ -120,6 +126,51 @@ def field_rank(name: str, mandatory: Sequence[str]) -> int:
 
 def int_cmp(first: int, second: int) -> int:
     """Three-way compare for plain ranks."""
+    return (first > second) - (first < second)
+
+
+# The KICAD_T rank of each top-level sheet-file item head. A two-point
+# ``polyline`` is a graphic SCH_LINE; a longer one is an SCH_SHAPE (parser,
+# sch_io_kicad_sexpr_parser.cpp:2918-2957). ``netclass_flag`` is the old
+# token of a directive label.
+SHEET_ITEM_RANKS = {
+    "arc": 0,  # SCH_SHAPE_T
+    "bezier": 0,
+    "circle": 0,
+    "rectangle": 0,
+    "polyline": 0,
+    "text": 1,  # SCH_TEXT_T
+    "text_box": 2,  # SCH_TEXTBOX_T
+    "junction": 3,  # SCH_JUNCTION_T
+    "no_connect": 4,  # SCH_NO_CONNECT_T
+    "bus_entry": 5,  # SCH_BUS_WIRE_ENTRY_T
+    "wire": 6,  # SCH_LINE_T
+    "bus": 6,
+    "image": 7,  # SCH_BITMAP_T
+    "table": 8,  # SCH_TABLE_T
+    "label": 9,  # SCH_LABEL_T
+    "global_label": 10,  # SCH_GLOBAL_LABEL_T
+    "hierarchical_label": 11,  # SCH_HIER_LABEL_T
+    "rule_area": 12,  # SCH_RULE_AREA_T
+    "directive_label": 13,  # SCH_DIRECTIVE_LABEL_T
+    "netclass_flag": 13,
+    "symbol": 14,  # SCH_SYMBOL_T
+    "group": 15,  # SCH_GROUP_T
+    "sheet": 16,  # SCH_SHEET_T
+}
+GRAPHIC_LINE_RANK = SHEET_ITEM_RANKS["wire"]
+
+
+def kiid_key(text: str) -> bytes:
+    """The order key of a KIID string: its 16 UUID bytes, as boost compares them."""
+    try:
+        return UUID(text).bytes
+    except ValueError:
+        return text.encode("utf-8")
+
+
+def sheet_item_cmp(first: tuple[int, bytes], second: tuple[int, bytes]) -> int:
+    """Compare two sheet-file items, each (type rank, KIID key), as KiCad saves them."""
     return (first > second) - (first < second)
 
 

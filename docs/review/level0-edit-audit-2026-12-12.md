@@ -35,6 +35,9 @@ The scope is the set of nodes an edit may change. Everything else stays byte-ide
 | `PlacedSymbol.delete_attribute` | one `(property …)` and its leading separator, in that symbol | same |
 | `EmbeddedSymbol.update_from_library` | one `lib_symbols` entry: the library definition, renamed to the embedded identity | byte gate (placements, buses, labels, and the other untyped nodes unchanged); netlist connections unchanged; KiCad re-save equal outside `lib_symbols`; the new entry's tokens equal KiCad's re-save of it |
 | `save()` with no edit | none | the sheet and `.kicad_pro` keep every byte (`SheetFile.save`, `Project.save`) |
+| `add_wire`, `add_junction`, `add_no_connect`, `add_label`, `add_global_label`, `add_hierarchical_label` (#120, added 2026-12-13) | one new top-level node at KiCad's save position (type, then UUID) | byte gate; netlist `before == after` for an add in empty space; KiCad re-save equal outside the new node; tokens equal KiCad's re-save (`verify_kicad_tokens.py`) |
+| `Wire.move_end`, `Label.move` (and the global and hierarchical labels) (#120) | the coordinate atoms of one item; for a label also its fields' `at` | byte gate; KiCad re-save equal outside the item; the electrical effect is checked in `verify_wire_label_edits.py` |
+| `remove()` on a wire, label, junction, or no-connect (#120) | one top-level node and its leading separator | same |
 
 `update_from_library` outcomes on the fixture (`audit.kicad_sym` as the library):
 

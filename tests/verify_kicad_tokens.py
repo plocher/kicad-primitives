@@ -54,6 +54,8 @@ SYMBOLS = FIXTURES / "minimal_railroad.kicad_sym"
 FOOTPRINTS = FIXTURES / "footprints" / "Fixture.pretty"
 SCHEMATIC = FIXTURES / "schematics" / "attribute-edit"
 EMBEDDED = FIXTURES / "schematics" / "embedded-restore"
+UNTYPED = FIXTURES / "schematics" / "untyped-areas"
+UNTYPED_SHEET = "cpNode-expander-23017.kicad_sch"
 
 # KiCad's generator name per root node (the program that writes the file).
 _KICAD_WRITERS = {
@@ -176,9 +178,11 @@ def _footprint_base(run: Runner, work: Path) -> Footprint:
     return Footprint.load(path)
 
 
-def _sheet_base(run: Runner, work: Path, source: Path) -> Path:
+def _sheet_base(
+    run: Runner, work: Path, source: Path, name: str = "cpNode-IOX.kicad_sch"
+) -> Path:
     directory = run.copy(source, work / "base")
-    path = directory / "cpNode-IOX.kicad_sch"
+    path = directory / name
     run.stable("sch", path)
     return path
 
@@ -353,6 +357,53 @@ def _sch_update_from_library(run: Runner, work: Path) -> Path:
     return sheet.path
 
 
+def _sch_item_add(run: Runner, work: Path) -> Path:
+    # Fixed UUIDs land between, before, and after the fixture's items of the
+    # same type; the others are random. KiCad re-sorts anything misplaced.
+    sheet = SheetFile.load(_sheet_base(run, work, UNTYPED, UNTYPED_SHEET))
+    sheet.add_wire((20.32, 20.32), (30.48, 20.32))
+    sheet.add_wire(
+        (20.32, 22.86), (20.32, 30.48), uuid="00000000-0000-4000-8000-0000000000a1"
+    )
+    sheet.add_wire(
+        (25.4, 25.4), (27.94, 27.94), uuid="ffffffff-0000-4000-8000-0000000000a2"
+    )
+    sheet.add_junction(25.4, 20.32)
+    sheet.add_junction(26.67, 20.32, uuid="7fffffff-0000-4000-8000-0000000000a3")
+    sheet.add_no_connect(12.7, 12.7)
+    shapes = ("input", "output", "bidirectional", "tri_state", "passive")
+    for index, rotation in enumerate((0, 90, 180, 270)):
+        y = 40.64 + 5.08 * index
+        sheet.add_label(f"GATE_L{rotation}", 20.32, y, rotation=rotation)
+        sheet.add_global_label(
+            f"GATE_G{rotation}", 40.64, y, rotation=rotation, shape=shapes[index]
+        )
+        sheet.add_hierarchical_label(
+            f"GATE_H{rotation}", 60.96, y, rotation=rotation, shape=shapes[index + 1]
+        )
+    sheet.save()
+    return sheet.path
+
+
+def _sch_item_edit(run: Runner, work: Path) -> Path:
+    sheet = SheetFile.load(_sheet_base(run, work, UNTYPED, UNTYPED_SHEET))
+    wire = sheet.wires[0]
+    wire.move_end("end", wire.points[-1][0] + 2.54, wire.points[-1][1] + 1.27)
+    sheet.wires[1].move_end("start", 1.27, 1.27)
+    sheet.labels[0].move(sheet.labels[0].x + 2.54, sheet.labels[0].y)
+    glabel = sheet.global_labels[0]
+    glabel.move(glabel.x - 2.54, glabel.y + 5.08)
+    added = sheet.add_hierarchical_label("GATE_H", 10.16, 10.16, rotation=90)
+    added.move(12.7, 12.7)
+    sheet.wires[2].remove()
+    sheet.junctions[0].remove()
+    sheet.no_connects[0].remove()
+    sheet.labels[1].remove()
+    sheet.global_labels[-1].remove()
+    sheet.save()
+    return sheet.path
+
+
 def _pcb_empty(run: Runner, work: Path) -> Path:
     path = work / "out" / "empty.kicad_pcb"
     path.parent.mkdir()
@@ -435,6 +486,19 @@ CASES: tuple[Case, ...] = (
         "EmbeddedSymbol.update_from_library",
         _sch_update_from_library,
     ),
+    Case(
+        "sch-item-add",
+        "sch",
+        "SheetFile.add_wire, add_junction, add_no_connect, add_label, "
+        "add_global_label, add_hierarchical_label",
+        _sch_item_add,
+    ),
+    Case(
+        "sch-item-edit",
+        "sch",
+        "Wire.move_end, Label/GlobalLabel/HierarchicalLabel.move, remove",
+        _sch_item_edit,
+    ),
     Case("pcb-empty", "pcb", "Board.empty, save", _pcb_empty),
 )
 
@@ -461,8 +525,9 @@ def run_case(
     else:
         reference = reference_dir / output.name
     shutil.copy2(output, reference)
-    if case.kind == "sch" and (output.parent / "cpNode-IOX.kicad_pro").exists():
-        shutil.copy2(output.parent / "cpNode-IOX.kicad_pro", reference_dir)
+    project = output.with_suffix(".kicad_pro")
+    if case.kind == "sch" and project.exists():
+        shutil.copy2(project, reference_dir)
     run.resave(case.kind, reference)
     result = judge(
         compare(

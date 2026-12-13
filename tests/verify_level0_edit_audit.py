@@ -151,6 +151,7 @@ def verify_schematic(cli: Cli, temp: Path) -> list[str]:
                     False,
                 )
             )
+    report += _verify_item_edits(cli, temp, base, before, reference)
     for index, (label, edit, scope, electrical_equal) in enumerate(edits):
         work = temp / f"edit-{index}"
         shutil.copytree(base, work, ignore=shutil.ignore_patterns("*.kicad_prl"))
@@ -181,6 +182,106 @@ def verify_schematic(cli: Cli, temp: Path) -> list[str]:
             f"pin-type corrections: {len(changed)}"
             + (f" e.g. {min(changed.items())}" if changed else "")
         )
+    return report
+
+
+def _verify_item_edits(
+    cli: Cli, temp: Path, base: Path, before: Netlist, reference: str
+) -> list[str]:
+    """Wire, label, junction, and no-connect edits (#120).
+
+    KiCad loads each result and its re-save equals the original's outside
+    the item. An add in empty space leaves KiCad's netlist equal. A move or
+    remove changes connectivity on purpose; ``verify_wire_label_edits.py``
+    checks those electrical effects.
+    """
+    new = "12000000-0000-4000-8000-000000000120"
+    probe = SheetFile.load(base / SHEET_NAME)
+    edits: list[tuple[str, Callable[[SheetFile], object], str, bool]] = [
+        (
+            "add wire",
+            lambda s: s.add_wire((1.27, 1.27), (3.81, 1.27), uuid=new),
+            new,
+            True,
+        ),
+        ("add junction", lambda s: s.add_junction(1.27, 1.27, uuid=new), new, True),
+        (
+            "add no-connect",
+            lambda s: s.add_no_connect(1.27, 1.27, uuid=new),
+            new,
+            True,
+        ),
+        ("add label", lambda s: s.add_label("Z", 1.27, 1.27, uuid=new), new, True),
+        (
+            "add global label",
+            lambda s: s.add_global_label("Z", 1.27, 1.27, uuid=new),
+            new,
+            True,
+        ),
+        (
+            "add hierarchical label",
+            lambda s: s.add_hierarchical_label("Z", 1.27, 1.27, uuid=new),
+            new,
+            True,
+        ),
+        (
+            "move wire end",
+            lambda s: s.wires[0].move_end("end", 1.27, 1.27),
+            probe.wires[0].uuid,
+            False,
+        ),
+        (
+            "move label",
+            lambda s: s.labels[0].move(1.27, 1.27),
+            probe.labels[0].uuid,
+            False,
+        ),
+        (
+            "move global label",
+            lambda s: s.global_labels[0].move(1.27, 1.27),
+            probe.global_labels[0].uuid,
+            False,
+        ),
+        (
+            "remove wire",
+            lambda s: s.wires[0].remove(),
+            probe.wires[0].uuid,
+            False,
+        ),
+        (
+            "remove junction",
+            lambda s: s.junctions[0].remove(),
+            probe.junctions[0].uuid,
+            False,
+        ),
+        (
+            "remove no-connect",
+            lambda s: s.no_connects[0].remove(),
+            probe.no_connects[0].uuid,
+            False,
+        ),
+        (
+            "remove global label",
+            lambda s: s.global_labels[0].remove(),
+            probe.global_labels[0].uuid,
+            False,
+        ),
+    ]
+    report = []
+    for index, (label, edit, uuid, neutral) in enumerate(edits):
+        work = temp / f"item-{index}"
+        shutil.copytree(base, work, ignore=shutil.ignore_patterns("*.kicad_prl"))
+        sheet = SheetFile.load(work / SHEET_NAME)
+        edit(sheet)
+        sheet.save()
+        resaved = cli.resave("sch", work / SHEET_NAME, temp / f"item-{index}-resave")
+        assert _outside(resaved, {uuid}) == _outside(reference, {uuid}), label
+        if neutral:
+            after = obtain_netlist(work / SHEET_NAME, kicad_cli=cli.path)
+            assert after == before, label
+            report.append(f"{label}: netlist equal; KiCad re-save equal outside scope")
+        else:
+            report.append(f"{label}: KiCad loads it; re-save equal outside scope")
     return report
 
 

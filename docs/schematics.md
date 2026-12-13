@@ -18,15 +18,15 @@ Symbol **flags** control behavior, such as DNP and exclusion from BOM or simulat
 - **Layer 0:** `SheetFile` is one file: load, read, modify, save, and revert. It has no close, discard, or `with` ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md) D6). `validate()` and `changed_on_disk()` are separate calls; `save()` checks nothing ([ADR 0010](adr/0010-load-save-locks-and-three-levels.md)). It knows nothing about the hierarchy, so it cannot keep a parent sheet symbol's pins matched with its hierarchical labels.
 - **Layer 1:** `Schematic` joins the sheet files of a project. Its `save()` writes every sheet file with the bare sheet-file saves and reports failures as below. Its `revert()` reloads the whole hierarchy.
 
-Placed symbols support localized attribute edits in memory. Embedded definitions can be replaced from a library.
+Placed symbols support localized attribute edits in memory. Embedded definitions can be replaced from a library. Wires, labels, junctions, and no-connects can be added, moved, and removed in memory.
 No save runs KiCad, makes a backup, checks a lock, or verifies connectivity. A client that cares compares `project.netlist()` before and after an edit ([netlist.md](netlist.md)).
 `Project.erc()` and `Project.export_svgs()` work on the pending full-project snapshot without saving it.
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** `Project.schematic()`; `Schematic.files`, `root_files`, `file(path)`, `save()`, `validate()`, `revert()`; `SheetFile.load(path)`, `SheetFile.empty(path)`, `changed_on_disk()`, `save()`, `validate()`, and `revert()`; merged placed-symbol read; title block; geometry and electrical-structure read; pin positions (`SheetFile.placed_pins`) and the point query (`SheetFile.items_at`); `PlacedSymbol.set_attribute` and custom `delete_attribute`; `EmbeddedSymbol.update_from_library`; project-scope ERC and SVG export.
+- **Supported:** `Project.schematic()`; `Schematic.files`, `root_files`, `file(path)`, `save()`, `validate()`, `revert()`; `SheetFile.load(path)`, `SheetFile.empty(path)`, `changed_on_disk()`, `save()`, `validate()`, and `revert()`; merged placed-symbol read; title block; geometry and electrical-structure read; pin positions (`SheetFile.placed_pins`) and the point query (`SheetFile.items_at`); wire, label, junction, and no-connect edits (`SheetFile.add_wire`, `add_label`, `add_global_label`, `add_hierarchical_label`, `add_junction`, `add_no_connect`; `Wire.move_end`; `move()` on labels; `remove()` on each); `PlacedSymbol.set_attribute` and custom `delete_attribute`; `EmbeddedSymbol.update_from_library`; project-scope ERC and SVG export.
 - **Defined, explicit failure:** a differing Reference (reference annotation); flag names; mandatory-attribute deletion; power-symbol Value changes; document-only `SheetFile.erc()`; edits to formats other than `20260306`; inherited or structurally different library definitions in `update_from_library`.
-- **Deferred:** sheet instances, per-instance data, and sheet-symbol edits (#79); reference annotation and flag editing; geometry editing; SVG plot options.
+- **Deferred:** sheet instances, per-instance data, and sheet-symbol edits (#79); reference annotation and flag editing; placed-symbol add and remove; bus, bus-entry, sheet-pin, directive-label, text, shape, and table edits; automatic junctions, wire splits, and merges (client choices); SVG plot options.
 
 ## Open
 
@@ -302,6 +302,46 @@ Failures raise before any result:
 - No embedded definition for the symbol, or a rotation other than 0, 90, 180, or 270: `InvalidSchematicError`. (KiCad shows a symbol with no definition as a `??` box with no pins; the package refuses instead of returning no pins.)
 
 `placed_pins` raises only the error of the symbol it is given. `items_at` computes the pins of every placed symbol, so its errors can come from any symbol on the sheet.
+
+## Edit wires, labels, junctions, and no-connects
+
+These level-0 edits change the sheet file in memory only; `save()` writes them (ADR 0010). They are the repair edits for moved pins and the item creation that generators need (ADR 0006 amendment 2026-12-12).
+
+```python
+u1 = root.symbol("U1")
+pin = root.placed_pins(u1)[0]
+wire = root.add_wire((pin.x, pin.y), (pin.x + 5.08, pin.y))
+label = root.add_label("DATA", pin.x + 5.08, pin.y, rotation=0)
+flag = root.add_global_label("SDA", 50.8, 25.4, rotation=180, shape="bidirectional")
+port = root.add_hierarchical_label("IN", 25.4, 25.4, shape="input")
+junction = root.add_junction(30.48, 25.4)
+marker = root.add_no_connect(40.64, 25.4, uuid="0b4c6d1e-1f2a-4b3c-8d4e-5f6a7b8c9d0e")
+
+wire.move_end("end", pin.x + 7.62, pin.y)   # "start" or "end"
+label.move(pin.x + 7.62, pin.y)
+marker.remove()
+print(root.items_at(pin.x + 7.62, pin.y))   # sees the edits before any save
+root.save()
+```
+
+**Add.** `add_wire(start, end)`, `add_junction(x, y)`, `add_no_connect(x, y)`, `add_label(text, x, y, rotation=0)`, `add_global_label(text, x, y, rotation=0, shape="bidirectional")`, and `add_hierarchical_label(text, x, y, rotation=0, shape="input")` each add one item and return its handle. Coordinates are millimetres, rounded to KiCad's 100 nm unit. The handle is in `wires`, `labels`, and so on at once, and `items_at` finds it.
+
+- Each add takes an optional keyword `uuid`. Without one, the package makes a random UUID, as KiCad does. A given UUID is written in KiCad's lowercase form. A UUID that already exists anywhere in the sheet file raises `DuplicateUuidError` and changes nothing.
+- Label `text` is the text as the file stores it: one nonempty line. `rotation` is 0, 90, 180, or 270. The justification follows the rotation, as KiCad's `SetSpinStyle` sets it: left for 0 and 90, right for 180 and 270; local labels are also bottom aligned.
+- `shape` for global and hierarchical labels is `input`, `output`, `bidirectional`, `tri_state`, or `passive`. The defaults are KiCad's: `bidirectional` for a global label, `input` for a hierarchical label.
+- A new global label has the hidden `Intersheetrefs` field that KiCad gives a new global label: at the label position, not autoplaced. KiCad's editor places the field when a user asks for it.
+- A hierarchical label does not add a sheet pin: a sheet file does not know its parent sheet symbols.
+- A zero-length wire, a non-finite coordinate, empty or multi-line text, another rotation, or another shape raises before any change.
+
+**Created nodes.** Each new node is KiCad 10's own form: a wire with the default stroke, a junction with diameter 0 and no color, a label with the default 1.27 mm font. It goes where KiCad's save puts it: items by type, then by UUID (`SCH_IO_KICAD_SEXPR::Format`). Existing nodes never move. `tests/verify_kicad_tokens.py` compares the output with KiCad's re-save.
+
+**Move and remove.** `Wire.move_end("start" | "end", x, y)` moves the first or last point of a wire. `move(x, y)` on a `Label`, `GlobalLabel`, or `HierarchicalLabel` moves the label, and its fields by the same offset, as KiCad's `SCH_LABEL_BASE::Move` does. `remove()` on a wire, label, junction, or no-connect removes that one node and its leading separator. A move to the same point is a no-op. Other bytes stay unchanged.
+
+**No automatic cleanup.** No edit adds a junction, splits a wire, or merges wires. KiCad's editor does these as cleanup; here they are client choices. A wire end or a pin on another wire's interior is not connected unless a junction is there (see the point query above), so a client that makes a T adds the junction.
+
+**Handles.** The items in `wires`, `junctions`, `no_connects`, `labels`, `global_labels`, and `hierarchical_labels` are live handles. They follow edits. A removed item's handle, and every handle taken before a `revert()`, is stale: its edits raise `UnsupportedSchematicOperationError`. Editing needs a nonempty item UUID that is unique among items of that kind. Only format `20260306` supports edits. Buses, bus entries, directive labels, and sheet pins are read only.
+
+**Electrical effect.** The edits are not checked electrically. A client that cares compares `project.netlist()` before and after. `tests/verify_wire_label_edits.py` checks with KiCad that a wire or equal labels between two pins join their nets, that removing them splits the nets, that a T joins only with a junction, and that a no-connect clears KiCad's `pin_not_connected` ERC finding (KiCad's netlist does not mark it).
 
 ## Electrical rule reports
 
