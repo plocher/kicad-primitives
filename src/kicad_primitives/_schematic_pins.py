@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import itertools
 from math import floor
+from typing import cast
 
 from lossless_sexpr import ListNode
 
@@ -115,18 +116,22 @@ def _placed_nodes(sheet: SheetFile) -> list[ListNode]:
     ]
 
 
-def _definition(sheet: SheetFile, node: ListNode) -> ListNode:
-    """The embedded definition: ``lib_name`` if present, else ``lib_id``."""
-    name = _name((node.child_lists("lib_name") or node.child_lists("lib_id"))[0])
+def _definitions(sheet: SheetFile) -> dict[str, list[ListNode]]:
+    """Embedded definitions by name (a list, so duplicates stay visible)."""
     assert sheet._document is not None
     root = sheet._document.roots()[0]
     assert isinstance(root, ListNode)
-    matches = [
-        d
-        for cache in root.child_lists("lib_symbols")
-        for d in cache.child_lists("symbol")
-        if _name(d) == name
-    ]
+    found: dict[str, list[ListNode]] = {}
+    for cache in root.child_lists("lib_symbols"):
+        for definition in cache.child_lists("symbol"):
+            found.setdefault(_name(definition), []).append(definition)
+    return found
+
+
+def _definition(definitions: dict[str, list[ListNode]], node: ListNode) -> ListNode:
+    """The embedded definition: ``lib_name`` if present, else ``lib_id``."""
+    name = _name((node.child_lists("lib_name") or node.child_lists("lib_id"))[0])
+    matches = definitions.get(name, [])
     if not matches:
         raise InvalidSchematicError(f"No embedded definition for {name!r}")
     if len(matches) > 1:
@@ -157,19 +162,53 @@ def _alternate_type(pin: ListNode, name: str) -> str | None:
     return None
 
 
+PinsOrError = (
+    tuple[PlacedPin, ...] | InvalidSchematicError | UnsupportedSchematicOperationError
+)
+
+
+def _all_pins(sheet: SheetFile) -> tuple[PinsOrError, ...]:
+    """The pins of every placed symbol, in ``sheet.symbols`` order.
+
+    Pins are a pure function of the parsed document, and every edit or revert
+    replaces the document object, so the result is kept until it changes.
+    A symbol that cannot be resolved keeps its error, so it does not block
+    the others.
+    """
+    cached = sheet._pin_cache
+    if cached is not None and cached[0] is sheet._document:
+        return cast("tuple[PinsOrError, ...]", cached[1])
+    definitions = _definitions(sheet)
+    results: list[PinsOrError] = []
+    for symbol, node in zip(sheet.symbols, _placed_nodes(sheet), strict=True):
+        try:
+            results.append(_pins(symbol, node, definitions))
+        except (InvalidSchematicError, UnsupportedSchematicOperationError) as exc:
+            results.append(exc)
+    computed = tuple(results)
+    object.__setattr__(sheet, "_pin_cache", (sheet._document, computed))
+    return computed
+
+
+def _checked(result: PinsOrError) -> tuple[PlacedPin, ...]:
+    if isinstance(result, Exception):
+        raise result
+    return result
+
+
 def placed_pins(sheet: SheetFile, symbol: PlacedSymbol) -> tuple[PlacedPin, ...]:
     """Every pin of *symbol*, at its connection point in sheet coordinates."""
     if symbol._owner is not sheet:
         raise UnsupportedSchematicOperationError(
             f"Symbol {symbol.reference!r} is not a current symbol of this sheet file"
         )
-    return _pins(sheet, symbol, _placed_nodes(sheet)[symbol._index])
+    return _checked(_all_pins(sheet)[symbol._index])
 
 
 def _pins(
-    sheet: SheetFile, symbol: PlacedSymbol, node: ListNode
+    symbol: PlacedSymbol, node: ListNode, definitions: dict[str, list[ListNode]]
 ) -> tuple[PlacedPin, ...]:
-    definition = _definition(sheet, node)
+    definition = _definition(definitions, node)
     transform = symbol_transform(symbol.rotation, symbol.mirror)
     origin = (to_iu(symbol.x), to_iu(symbol.y))
     selected = _alternates(node)
@@ -278,8 +317,8 @@ def items_at(sheet: SheetFile, x: float, y: float) -> tuple[PointHit, ...]:
         for sheet_pin in sheet_symbol.pins:
             if at(sheet_pin.x, sheet_pin.y):
                 add("sheet_pin", sheet_pin, sheet_symbol)
-    for symbol, node in zip(sheet.symbols, _placed_nodes(sheet), strict=True):
-        for pin in _pins(sheet, symbol, node):
+    for symbol, result in zip(sheet.symbols, _all_pins(sheet), strict=True):
+        for pin in _checked(result):
             if at(pin.x, pin.y):
                 add("symbol_pin", pin, symbol)
     return tuple(hits)

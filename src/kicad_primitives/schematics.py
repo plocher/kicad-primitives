@@ -470,6 +470,11 @@ class SheetFile:
     )
     _mode: int = field(default=0o644, init=False, repr=False, compare=False)
     _modified: bool = field(default=False, init=False, repr=False, compare=False)
+    # (document, pins per placed symbol): derived from the parsed document and
+    # valid while ``_document`` is the same object (see _schematic_pins).
+    _pin_cache: tuple[Document | None, tuple[object, ...]] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def load(cls, path: str | PathLike[str]) -> SheetFile:

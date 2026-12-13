@@ -301,7 +301,7 @@ Failures raise before any result:
 - An embedded definition that still has `extends`: `UnsupportedSchematicOperationError`. KiCad writes only flattened definitions and does not resolve a parent in the cache.
 - No embedded definition for the symbol, or a rotation other than 0, 90, 180, or 270: `InvalidSchematicError`. (KiCad shows a symbol with no definition as a `??` box with no pins; the package refuses instead of returning no pins.)
 
-`items_at` computes the pins of every placed symbol, so these errors can come from any symbol on the sheet.
+`placed_pins` raises only the error of the symbol it is given. `items_at` computes the pins of every placed symbol, so its errors can come from any symbol on the sheet.
 
 ## Electrical rule reports
 
