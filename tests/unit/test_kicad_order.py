@@ -4,11 +4,15 @@ import unittest
 
 from kicad_primitives._kicad_order import (
     BODY_GROUPS,
+    SHEET_ITEM_RANKS,
     body_item_cmp,
     insert_after,
+    kiid_key,
+    sheet_item_cmp,
     str_num_cmp,
     symbol_cmp,
 )
+from kicad_primitives._schematic_items import format_iu
 
 
 class StrNumCmpTest(unittest.TestCase):
@@ -56,6 +60,31 @@ class OrderTest(unittest.TestCase):
         self.assertEqual(insert_after([1, 3, 3, 5], 3, cmp), 2)
         self.assertIsNone(insert_after([1, 3], 0, cmp))
         self.assertEqual(insert_after([1, 3], 9, cmp), 1)
+
+
+class SheetItemOrderTest(unittest.TestCase):
+    def test_type_order_follows_kicad_t(self) -> None:
+        heads = ["junction", "no_connect", "bus_entry", "wire", "label"]
+        heads += ["global_label", "hierarchical_label", "symbol", "sheet"]
+        ranks = [SHEET_ITEM_RANKS[h] for h in heads]
+        self.assertEqual(ranks, sorted(ranks))
+        self.assertEqual(SHEET_ITEM_RANKS["wire"], SHEET_ITEM_RANKS["bus"])
+
+    def test_kiids_compare_as_uuid_bytes(self) -> None:
+        low = kiid_key("0FFFFFFF-0000-0000-0000-000000000000")
+        high = kiid_key("10000000-0000-0000-0000-000000000000")
+        self.assertLess(low, high)
+        wire = SHEET_ITEM_RANKS["wire"]
+        label = SHEET_ITEM_RANKS["label"]
+        self.assertLess(sheet_item_cmp((wire, high), (label, low)), 0)
+        self.assertLess(sheet_item_cmp((wire, low), (wire, high)), 0)
+
+    def test_format_iu_is_kicads_millimetre_text(self) -> None:
+        self.assertEqual(format_iu(0), "0")
+        self.assertEqual(format_iu(254000), "25.4")
+        self.assertEqual(format_iu(-12700), "-1.27")
+        self.assertEqual(format_iu(5), "0.0005")
+        self.assertEqual(format_iu(-100000), "-10")
 
 
 if __name__ == "__main__":

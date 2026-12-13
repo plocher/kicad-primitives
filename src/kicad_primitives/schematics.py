@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, fields
 from math import isfinite
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 from uuid import uuid4
 
 from lossless_sexpr import AtomNode, Document, ListNode, ParseError, parse, quote
@@ -51,6 +51,7 @@ __all__ = [
     "Bus",
     "BusEntry",
     "DirectiveLabel",
+    "DuplicateUuidError",
     "EmbeddedSymbol",
     "ErcAcquisitionError",
     "ErcContextError",
@@ -113,6 +114,10 @@ class UnsupportedSchematicOperationError(SchematicError):
 
 class SchematicConflictError(SchematicError):
     """A sheet file on disk is not the file that was read."""
+
+
+class DuplicateUuidError(SchematicError):
+    """A new item's UUID already exists in the sheet file."""
 
 
 SheetSaveStatus = Literal["written", "failed", "unsaved"]
@@ -250,12 +255,64 @@ class EmbeddedSymbol:
         update_definition(self._owner, self.lib_id, library, name)
 
 
+def _live_owner(item: EditableItem) -> SheetFile:
+    """The sheet file of a live item handle, or raise for a stale one."""
+    if item._owner is None:
+        raise UnsupportedSchematicOperationError(
+            f"{type(item).__name__} handle is stale: the item was removed, "
+            "or the sheet file was reverted"
+        )
+    return item._owner
+
+
+class _Removable:
+    """``remove()`` for live item handles."""
+
+    def remove(self) -> None:
+        """Remove this item from its sheet file, in memory; the handle goes stale.
+
+        Only this item's node goes; no other item changes, and no wire is
+        merged.
+
+        Raises:
+            UnsupportedSchematicOperationError: the handle is stale, the
+                format is read-only, or the item has no unique UUID.
+        """
+        from ._schematic_items import remove
+
+        item = cast("EditableItem", self)
+        remove(_live_owner(item), item)
+
+
 @dataclass(frozen=True)
-class Wire:
-    """A wire polyline in schematic space."""
+class Wire(_Removable):
+    """A wire polyline in schematic space.
+
+    A wire of a loaded sheet file is a live handle: it follows edits, and
+    :meth:`remove` and :meth:`move_end` change its sheet file in memory.
+    """
 
     points: tuple[tuple[float, float], ...]
     uuid: str = ""
+    _owner: SheetFile | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    def move_end(self, end: Literal["start", "end"], x: float, y: float) -> None:
+        """Move the first (``"start"``) or last (``"end"``) point to ``(x, y)`` mm.
+
+        Only that point changes; nothing attached moves with it, and no
+        junction is added. A move to the same point is a no-op.
+
+        Raises:
+            ValueError: *end* is not ``"start"`` or ``"end"``, a coordinate
+                is not finite, or the wire would have zero length.
+            TypeError: a coordinate is not a number.
+            UnsupportedSchematicOperationError: as :meth:`remove`.
+        """
+        from ._schematic_items import move_wire_end
+
+        move_wire_end(_live_owner(self), self, end, x, y)
 
 
 @dataclass(frozen=True)
@@ -277,18 +334,39 @@ class BusEntry:
     uuid: str = ""
 
 
+class _Movable(_Removable):
+    """``move()`` for live label handles."""
+
+    def move(self, x: float, y: float) -> None:
+        """Move this label to ``(x, y)`` mm, in memory; its fields move with it.
+
+        Rotation, text, and shape stay. A move to the same point is a no-op.
+
+        Raises:
+            ValueError, TypeError: a coordinate is not a finite number.
+            UnsupportedSchematicOperationError: as :meth:`remove`.
+        """
+        from ._schematic_items import move_label
+
+        label = cast("AnyLabel", self)
+        move_label(_live_owner(label), label, x, y)
+
+
 @dataclass(frozen=True)
-class Junction:
-    """A junction point."""
+class Junction(_Removable):
+    """A junction point; a live handle with :meth:`remove`."""
 
     x: float
     y: float
     uuid: str = ""
+    _owner: SheetFile | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
-class Label:
-    """A local net label."""
+class Label(_Movable):
+    """A local net label; a live handle with :meth:`move` and :meth:`remove`."""
 
     text: str
     x: float
@@ -296,11 +374,14 @@ class Label:
     rotation: float = 0.0
     uuid: str = ""
     kind: str = "label"
+    _owner: SheetFile | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
-class GlobalLabel:
-    """A global net label."""
+class GlobalLabel(_Movable):
+    """A global net label; a live handle with :meth:`move` and :meth:`remove`."""
 
     text: str
     x: float
@@ -308,11 +389,14 @@ class GlobalLabel:
     rotation: float = 0.0
     shape: str = ""
     uuid: str = ""
+    _owner: SheetFile | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
-class HierarchicalLabel:
-    """A hierarchical sheet pin label."""
+class HierarchicalLabel(_Movable):
+    """A hierarchical sheet pin label; a live handle with :meth:`move` and :meth:`remove`."""
 
     text: str
     x: float
@@ -320,6 +404,9 @@ class HierarchicalLabel:
     rotation: float = 0.0
     shape: str = ""
     uuid: str = ""
+    _owner: SheetFile | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -335,12 +422,28 @@ class DirectiveLabel:
 
 
 @dataclass(frozen=True)
-class NoConnect:
-    """A no-connect marker."""
+class NoConnect(_Removable):
+    """A no-connect marker; a live handle with :meth:`remove`."""
 
     x: float
     y: float
     uuid: str = ""
+    _owner: SheetFile | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+
+AnyLabel = Label | GlobalLabel | HierarchicalLabel
+EditableItem = Wire | Junction | NoConnect | Label | GlobalLabel | HierarchicalLabel
+# Sheet-file tuples whose items are live handles, refreshed after each edit.
+_EDITABLE_FIELDS = (
+    "wires",
+    "junctions",
+    "labels",
+    "global_labels",
+    "hierarchical_labels",
+    "no_connects",
+)
 
 
 @dataclass(frozen=True)
@@ -604,6 +707,9 @@ class SheetFile:
         """Replace content with *fresh*, read from *raw*; invalidate old handles."""
         for symbol in self.symbols:
             object.__setattr__(symbol, "_owner", None)
+        for name in _EDITABLE_FIELDS:
+            for old in getattr(self, name):
+                object.__setattr__(old, "_owner", None)
         for handle in self._embedded_handles.values():
             object.__setattr__(handle, "_alive", False)
         self._embedded_handles.clear()
@@ -612,6 +718,9 @@ class SheetFile:
                 object.__setattr__(self, item.name, getattr(fresh, item.name))
         for symbol in self.symbols:
             object.__setattr__(symbol, "_owner", self)
+        for name in _EDITABLE_FIELDS:
+            for new in getattr(self, name):
+                object.__setattr__(new, "_owner", self)
         object.__setattr__(self, "_document", fresh._document)
         object.__setattr__(self, "_fingerprint", fingerprint)
         object.__setattr__(self, "_modified", False)
@@ -672,6 +781,128 @@ class SheetFile:
         from ._schematic_pins import items_at
 
         return items_at(self, x, y)
+
+    def add_wire(
+        self,
+        start: tuple[float, float],
+        end: tuple[float, float],
+        *,
+        uuid: str | None = None,
+    ) -> Wire:
+        """Add one wire segment from *start* to *end* (mm), in memory; return its handle.
+
+        The node is KiCad 10's own form (default stroke) and goes where
+        KiCad's save puts it: items by type, then by UUID. Coordinates are
+        rounded to KiCad's 100 nm unit. No junction is added and no wire is
+        split or merged: a wire end on another wire's interior connects in
+        KiCad only with a junction there (:meth:`add_junction`).
+
+        Args:
+            start: The first point, ``(x, y)`` in millimetres.
+            end: The second point; it must differ from *start*.
+            uuid: The new item's UUID; a random one when ``None``.
+
+        Raises:
+            DuplicateUuidError: *uuid* already exists in this sheet file.
+            ValueError: an invalid UUID, a non-finite coordinate, or a
+                zero-length wire.
+            TypeError: a point is not a pair of numbers.
+            UnsupportedSchematicOperationError: the format is read-only.
+        """
+        from ._schematic_items import add_wire
+
+        return add_wire(self, start, end, uuid)
+
+    def add_junction(self, x: float, y: float, *, uuid: str | None = None) -> Junction:
+        """Add one junction at ``(x, y)`` mm, in memory; return its handle.
+
+        KiCad's default diameter and color. Raises as :meth:`add_wire`.
+        """
+        from ._schematic_items import add_junction
+
+        return add_junction(self, x, y, uuid)
+
+    def add_no_connect(
+        self, x: float, y: float, *, uuid: str | None = None
+    ) -> NoConnect:
+        """Add one no-connect marker at ``(x, y)`` mm, in memory; return its handle.
+
+        Raises as :meth:`add_wire`.
+        """
+        from ._schematic_items import add_no_connect
+
+        return add_no_connect(self, x, y, uuid)
+
+    def add_label(
+        self,
+        text: str,
+        x: float,
+        y: float,
+        *,
+        rotation: float = 0,
+        uuid: str | None = None,
+    ) -> Label:
+        """Add one local net label at ``(x, y)`` mm, in memory; return its handle.
+
+        *text* is the label text as the file stores it: one nonempty line.
+        *rotation* is 0, 90, 180, or 270; the justification follows it as
+        in KiCad. The font is KiCad's default 1.27 mm. Otherwise as
+        :meth:`add_wire`.
+
+        Raises:
+            ValueError: also for empty or multi-line text, or another rotation.
+        """
+        from ._schematic_items import add_label
+
+        label = add_label(self, "label", text, x, y, rotation, "", uuid)
+        assert isinstance(label, Label)
+        return label
+
+    def add_global_label(
+        self,
+        text: str,
+        x: float,
+        y: float,
+        *,
+        rotation: float = 0,
+        shape: str = "bidirectional",
+        uuid: str | None = None,
+    ) -> GlobalLabel:
+        """Add one global label at ``(x, y)`` mm, in memory; return its handle.
+
+        *shape* is ``input``, ``output``, ``bidirectional`` (KiCad's
+        default), ``tri_state``, or ``passive``. The label gets the hidden
+        Intersheetrefs field that KiCad gives a new global label, at the
+        label position; KiCad's editor places it again when a user asks.
+        Otherwise as :meth:`add_label`.
+        """
+        from ._schematic_items import add_label
+
+        label = add_label(self, "global_label", text, x, y, rotation, shape, uuid)
+        assert isinstance(label, GlobalLabel)
+        return label
+
+    def add_hierarchical_label(
+        self,
+        text: str,
+        x: float,
+        y: float,
+        *,
+        rotation: float = 0,
+        shape: str = "input",
+        uuid: str | None = None,
+    ) -> HierarchicalLabel:
+        """Add one hierarchical label at ``(x, y)`` mm, in memory; return its handle.
+
+        *shape* as :meth:`add_global_label`; KiCad's default is ``input``.
+        A sheet file does not know its parent sheet symbols, so no sheet pin
+        is added. Otherwise as :meth:`add_label`.
+        """
+        from ._schematic_items import add_label
+
+        label = add_label(self, "hierarchical_label", text, x, y, rotation, shape, uuid)
+        assert isinstance(label, HierarchicalLabel)
+        return label
 
     @property
     def is_modified(self) -> bool:
@@ -809,6 +1040,48 @@ class SheetFile:
             object.__setattr__(old, "attributes", new.attributes)
             object.__setattr__(old, "value", new.value)
             object.__setattr__(old, "footprint", new.footprint)
+        object.__setattr__(self, "_document", updated._document)
+        if changed:
+            object.__setattr__(self, "_modified", True)
+
+    def _accept_items(self, updated: SheetFile) -> None:
+        """Adopt *updated* after an item edit; keep live handles, stale removed ones.
+
+        A handle keeps its identity while its UUID stays unique in the file;
+        its fields follow the new source. Placed symbols are unchanged by
+        item edits and keep their handles and indexes.
+        """
+        if len(updated.symbols) != len(self.symbols):
+            raise InvalidSchematicError("Item edit changed the placed symbols")
+        changed = self.to_bytes() != updated.to_bytes()
+        for name in _EDITABLE_FIELDS:
+            olds: tuple[EditableItem, ...] = getattr(self, name)
+            news: tuple[EditableItem, ...] = getattr(updated, name)
+            old_ids = [item.uuid for item in olds]
+            new_ids = [item.uuid for item in news]
+            by_uuid = {
+                item.uuid: item
+                for item in olds
+                if item.uuid
+                and old_ids.count(item.uuid) == 1
+                and new_ids.count(item.uuid) == 1
+            }
+            kept: list[EditableItem] = []
+            for new in news:
+                prior = by_uuid.pop(new.uuid, None) if new.uuid else None
+                if prior is None:
+                    object.__setattr__(new, "_owner", self)
+                    kept.append(new)
+                    continue
+                for item in fields(new):
+                    if item.init:
+                        object.__setattr__(prior, item.name, getattr(new, item.name))
+                kept.append(prior)
+            alive = {id(item) for item in kept}
+            for old in olds:
+                if id(old) not in alive:
+                    object.__setattr__(old, "_owner", None)
+            object.__setattr__(self, name, tuple(kept))
         object.__setattr__(self, "_document", updated._document)
         if changed:
             object.__setattr__(self, "_modified", True)
@@ -1064,6 +1337,9 @@ def _sheet_file_from_document(path: Path, document: Document) -> SheetFile:
     for index, symbol in enumerate(schematic.symbols):
         object.__setattr__(symbol, "_owner", schematic)
         object.__setattr__(symbol, "_index", index)
+    for name in _EDITABLE_FIELDS:
+        for item in getattr(schematic, name):
+            object.__setattr__(item, "_owner", schematic)
     return schematic
 
 

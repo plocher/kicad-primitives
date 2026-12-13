@@ -224,6 +224,88 @@ class SchematicEditAuditTests(_ScopeAssertions):
                     _texts(self.text, ["lib_symbols"]), _texts(after, ["lib_symbols"])
                 )
 
+    def _item(self, uuid: str, text: str | None = None) -> ListNode:
+        for node in _top(self.text if text is None else text):
+            uuids = node.child_lists("uuid")
+            if uuids and uuids[0].atom(1).value == uuid:  # type: ignore[union-attr]
+                return node
+        raise AssertionError(uuid)
+
+    def test_item_edits_stay_inside_the_item(self) -> None:
+        """Wire, label, junction, and no-connect edits (#120)."""
+        new = "12000000-0000-4000-8000-000000000120"
+        adds: list[tuple[str, Callable[[SheetFile], object]]] = [
+            ("add wire", lambda s: s.add_wire((1.27, 1.27), (3.81, 1.27), uuid=new)),
+            ("add junction", lambda s: s.add_junction(1.27, 1.27, uuid=new)),
+            ("add no-connect", lambda s: s.add_no_connect(1.27, 1.27, uuid=new)),
+            ("add label", lambda s: s.add_label("Z", 1.27, 1.27, uuid=new)),
+            (
+                "add global label",
+                lambda s: s.add_global_label("Z", 1.27, 1.27, uuid=new),
+            ),
+            (
+                "add hierarchical label",
+                lambda s: s.add_hierarchical_label("Z", 1.27, 1.27, uuid=new),
+            ),
+        ]
+        for label, add in adds:
+            with self.subTest(label):
+                sheet = SheetFile.load(self.path)
+                add(sheet)
+                after = sheet.to_bytes().decode("utf-8")
+                start = after.rfind("\n", 0, self._item(new, after).span.start)
+                self.assert_inside(self.text, after, start, start, label)
+        sheet = SheetFile.load(self.path)
+        edits: list[tuple[str, str, Callable[[], None], bool]] = [
+            (
+                "move wire end",
+                sheet.wires[0].uuid,
+                lambda: sheet.wires[0].move_end("end", 1.27, 1.27),
+                False,
+            ),
+            (
+                "move label",
+                sheet.labels[0].uuid,
+                lambda: sheet.labels[0].move(1.27, 1.27),
+                False,
+            ),
+            (
+                "move global label",
+                sheet.global_labels[0].uuid,
+                lambda: sheet.global_labels[0].move(1.27, 1.27),
+                False,
+            ),
+            ("remove wire", sheet.wires[0].uuid, lambda: sheet.wires[0].remove(), True),
+            (
+                "remove junction",
+                sheet.junctions[0].uuid,
+                lambda: sheet.junctions[0].remove(),
+                True,
+            ),
+            (
+                "remove no-connect",
+                sheet.no_connects[0].uuid,
+                lambda: sheet.no_connects[0].remove(),
+                True,
+            ),
+            (
+                "remove global label",
+                sheet.global_labels[0].uuid,
+                lambda: sheet.global_labels[0].remove(),
+                True,
+            ),
+        ]
+        for label, uuid, edit, removes in edits:
+            with self.subTest(label):
+                sheet.revert()
+                edit()
+                after = sheet.to_bytes().decode("utf-8")
+                node = self._item(uuid)
+                start = node.span.start
+                if removes:
+                    start = self.text.rfind("\n", 0, start)
+                self.assert_inside(self.text, after, start, node.span.end, label)
+
     def test_update_from_library_changes_only_its_cache_entry(self) -> None:
         library = SymbolLibrary.load(LIBRARY)
         names = {s.name for s in library.symbols}
