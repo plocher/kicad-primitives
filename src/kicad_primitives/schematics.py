@@ -48,6 +48,9 @@ if TYPE_CHECKING:
 __all__ = [
     "AmbiguousEmbeddedSymbolError",
     "AmbiguousPlacedSymbolError",
+    "Bus",
+    "BusEntry",
+    "DirectiveLabel",
     "EmbeddedSymbol",
     "ErcAcquisitionError",
     "ErcContextError",
@@ -65,7 +68,11 @@ __all__ = [
     "Label",
     "NoConnect",
     "PlacedAttribute",
+    "PlacedPin",
     "PlacedSymbol",
+    "PointHit",
+    "PointHitKind",
+    "PointItem",
     "Schematic",
     "SchematicConflictError",
     "SchematicError",
@@ -74,6 +81,7 @@ __all__ = [
     "SchematicSvgExport",
     "SchematicSvgFile",
     "SheetFile",
+    "SheetPin",
     "SheetSaveResult",
     "SheetSaveStatus",
     "SheetSymbol",
@@ -165,6 +173,7 @@ class PlacedSymbol:
     rotation: float
     mirror: str
     unit: int
+    body_style: int
     in_bom: bool
     dnp: bool
     on_board: bool
@@ -250,6 +259,25 @@ class Wire:
 
 
 @dataclass(frozen=True)
+class Bus:
+    """A bus polyline in schematic space."""
+
+    points: tuple[tuple[float, float], ...]
+    uuid: str = ""
+
+
+@dataclass(frozen=True)
+class BusEntry:
+    """A bus entry: a short diagonal from ``(x, y)`` to ``(x + width, y + height)``."""
+
+    x: float
+    y: float
+    width: float
+    height: float
+    uuid: str = ""
+
+
+@dataclass(frozen=True)
 class Junction:
     """A junction point."""
 
@@ -295,11 +323,35 @@ class HierarchicalLabel:
 
 
 @dataclass(frozen=True)
+class DirectiveLabel:
+    """A directive label, such as a net-class flag (KiCad ``SCH_DIRECTIVE_LABEL``)."""
+
+    text: str
+    x: float
+    y: float
+    rotation: float = 0.0
+    shape: str = ""
+    uuid: str = ""
+
+
+@dataclass(frozen=True)
 class NoConnect:
     """A no-connect marker."""
 
     x: float
     y: float
+    uuid: str = ""
+
+
+@dataclass(frozen=True)
+class SheetPin:
+    """One pin on a sheet symbol; it connects at ``(x, y)`` (KiCad ``SCH_SHEET_PIN``)."""
+
+    name: str
+    shape: str
+    x: float
+    y: float
+    rotation: float = 0.0
     uuid: str = ""
 
 
@@ -314,6 +366,72 @@ class SheetSymbol:
     width: float
     height: float
     uuid: str = ""
+    pins: tuple[SheetPin, ...] = ()
+
+
+@dataclass(frozen=True)
+class PlacedPin:
+    """One pin of a placed symbol, with its connection point in sheet coordinates.
+
+    ``x`` and ``y`` are millimetres on the sheet, rounded to KiCad's schematic
+    unit (100 nm) as KiCad reads them. ``unit`` and ``body_style`` are the
+    pin's own values in the definition; 0 means common to all. ``name`` and
+    ``electrical_type`` follow the selected ``alternate`` when there is one.
+    """
+
+    number: str
+    name: str
+    electrical_type: str
+    unit: int
+    body_style: int
+    x: float
+    y: float
+    hidden: bool = False
+    alternate: str = ""
+
+
+PointHitKind = Literal[
+    "wire_end",
+    "wire_interior",
+    "bus_end",
+    "bus_interior",
+    "bus_entry",
+    "junction",
+    "no_connect",
+    "label",
+    "global_label",
+    "hierarchical_label",
+    "directive_label",
+    "sheet_pin",
+    "symbol_pin",
+]
+
+PointItem = (
+    Wire
+    | Bus
+    | BusEntry
+    | Junction
+    | NoConnect
+    | Label
+    | GlobalLabel
+    | HierarchicalLabel
+    | DirectiveLabel
+    | SheetPin
+    | PlacedPin
+)
+
+
+@dataclass(frozen=True)
+class PointHit:
+    """One item that touches a point, from :meth:`SheetFile.items_at`.
+
+    ``owner`` is the :class:`PlacedSymbol` of a ``symbol_pin`` and the
+    :class:`SheetSymbol` of a ``sheet_pin``; it is ``None`` for other kinds.
+    """
+
+    kind: PointHitKind
+    item: PointItem
+    owner: PlacedSymbol | SheetSymbol | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -338,6 +456,9 @@ class SheetFile:
     hierarchical_labels: tuple[HierarchicalLabel, ...] = ()
     no_connects: tuple[NoConnect, ...] = ()
     sheet_symbols: tuple[SheetSymbol, ...] = ()
+    buses: tuple[Bus, ...] = ()
+    bus_entries: tuple[BusEntry, ...] = ()
+    directive_labels: tuple[DirectiveLabel, ...] = ()
     _document: Document | None = field(
         default=None, init=False, repr=False, compare=False
     )
@@ -507,6 +628,45 @@ class SheetFile:
             if symbol.lib_id == lib_id:
                 return symbol
         raise KeyError(lib_id)
+
+    def placed_pins(self, symbol: PlacedSymbol) -> tuple[PlacedPin, ...]:
+        """Return the pins of one placed symbol, at their sheet positions.
+
+        Apply the symbol's position, rotation, mirror, unit, and body style to
+        the pins of its embedded definition, as KiCad does
+        (``SCH_PIN::GetPosition``). Pins with unit or body style 0 are common
+        and always present. Pins come in definition order. Read only.
+
+        Raises:
+            UnsupportedSchematicOperationError: *symbol* is not a current
+                symbol of this sheet file, or its embedded definition has
+                ``extends`` (KiCad writes only flattened definitions).
+            InvalidSchematicError: no embedded definition, or a rotation
+                that is not 0, 90, 180, or 270.
+        """
+        from ._schematic_pins import placed_pins
+
+        return placed_pins(self, symbol)
+
+    def items_at(self, x: float, y: float) -> tuple[PointHit, ...]:
+        """Return every item that touches the point ``(x, y)``, in millimetres.
+
+        The match is exact in KiCad's schematic unit (100 nm): both sides are
+        rounded as KiCad rounds a file coordinate, with no other tolerance.
+        Hits come in this order of kinds, each in file order: wires, buses,
+        bus entries, junctions, no-connects, labels, global labels,
+        hierarchical labels, directive labels, sheet pins, symbol pins. A
+        point on a wire or bus segment that is not an end is an ``interior``
+        hit; whether KiCad connects it is KiCad's rule (see
+        ``docs/schematics.md``). Read only.
+
+        Raises:
+            UnsupportedSchematicOperationError, InvalidSchematicError: as
+                :meth:`placed_pins`, for any placed symbol on the sheet.
+        """
+        from ._schematic_pins import items_at
+
+        return items_at(self, x, y)
 
     @property
     def is_modified(self) -> bool:
@@ -887,6 +1047,13 @@ def _sheet_file_from_document(path: Path, document: Document) -> SheetFile:
         ),
         no_connects=tuple(_no_connect(n) for n in root.child_lists("no_connect")),
         sheet_symbols=tuple(_sheet(n) for n in root.child_lists("sheet")),
+        buses=tuple(_bus(n) for n in root.child_lists("bus")),
+        bus_entries=tuple(_bus_entry(n) for n in root.child_lists("bus_entry")),
+        directive_labels=tuple(
+            _directive_label(n)
+            for n in root.children()
+            if isinstance(n, ListNode) and n.head in _DIRECTIVE_HEADS
+        ),
     )
     object.__setattr__(schematic, "_document", document)
     for index, symbol in enumerate(schematic.symbols):
@@ -983,6 +1150,10 @@ def _placed_symbol(node: ListNode, path: Path) -> PlacedSymbol | None:
     unit_nodes = node.child_lists("unit")
     unit = int(_number(unit_nodes[0], 1)) if len(unit_nodes) == 1 else 1
 
+    # KiCad 10 writes body_style; convert is the legacy token.
+    style_nodes = node.child_lists("body_style") or node.child_lists("convert")
+    body_style = int(_number(style_nodes[0], 1)) if len(style_nodes) == 1 else 1
+
     mirror_nodes = node.child_lists("mirror")
     mirror = ""
     if len(mirror_nodes) == 1 and len(mirror_nodes[0].children()) >= 2:
@@ -1000,6 +1171,7 @@ def _placed_symbol(node: ListNode, path: Path) -> PlacedSymbol | None:
         rotation=rotation,
         mirror=mirror,
         unit=unit,
+        body_style=body_style,
         in_bom=_flag(node, "in_bom", default=True),
         dnp=_flag(node, "dnp", default=False),
         on_board=_flag(node, "on_board", default=True),
@@ -1009,16 +1181,66 @@ def _placed_symbol(node: ListNode, path: Path) -> PlacedSymbol | None:
     )
 
 
-def _wire(node: ListNode) -> Wire:
+def _points(node: ListNode) -> tuple[tuple[float, float], ...]:
     pts_nodes = node.child_lists("pts")
     if len(pts_nodes) != 1:
-        raise InvalidSchematicError("wire: expected one pts list")
+        raise InvalidSchematicError(f"{node.head}: expected one pts list")
     points = tuple(
         (_number(xy, 1), _number(xy, 2)) for xy in pts_nodes[0].child_lists("xy")
     )
     if len(points) < 2:
-        raise InvalidSchematicError("wire: expected at least two points")
-    return Wire(points=points, uuid=_optional_uuid(node))
+        raise InvalidSchematicError(f"{node.head}: expected at least two points")
+    return points
+
+
+def _wire(node: ListNode) -> Wire:
+    return Wire(points=_points(node), uuid=_optional_uuid(node))
+
+
+def _bus(node: ListNode) -> Bus:
+    return Bus(points=_points(node), uuid=_optional_uuid(node))
+
+
+def _bus_entry(node: ListNode) -> BusEntry:
+    x, y, _rot = _at(node)
+    size_nodes = node.child_lists("size")
+    if len(size_nodes) != 1:
+        raise InvalidSchematicError("bus_entry: expected one size")
+    return BusEntry(
+        x=x,
+        y=y,
+        width=_number(size_nodes[0], 1),
+        height=_number(size_nodes[0], 2),
+        uuid=_optional_uuid(node),
+    )
+
+
+# KiCad 10 reads both tokens as SCH_DIRECTIVE_LABEL (sch_io_kicad_sexpr_parser.cpp).
+_DIRECTIVE_HEADS = frozenset({"directive_label", "netclass_flag"})
+
+
+def _directive_label(node: ListNode) -> DirectiveLabel:
+    x, y, rotation = _at(node)
+    return DirectiveLabel(
+        text=_atom(node, 1).value,
+        x=x,
+        y=y,
+        rotation=rotation,
+        shape=_optional_shape(node),
+        uuid=_optional_uuid(node),
+    )
+
+
+def _sheet_pin(node: ListNode) -> SheetPin:
+    x, y, rotation = _at(node)
+    return SheetPin(
+        name=_atom(node, 1).value,
+        shape=_atom(node, 2).value,
+        x=x,
+        y=y,
+        rotation=rotation,
+        uuid=_optional_uuid(node),
+    )
 
 
 def _junction(node: ListNode) -> Junction:
@@ -1100,6 +1322,7 @@ def _sheet(node: ListNode) -> SheetSymbol:
         width=width,
         height=height,
         uuid=_optional_uuid(node),
+        pins=tuple(_sheet_pin(p) for p in node.child_lists("pin")),
     )
 
 

@@ -24,7 +24,7 @@ No save runs KiCad, makes a backup, checks a lock, or verifies connectivity. A c
 
 ## Surface (ADR 0006 A)
 
-- **Supported:** `Project.schematic()`; `Schematic.files`, `root_files`, `file(path)`, `save()`, `validate()`, `revert()`; `SheetFile.load(path)`, `SheetFile.empty(path)`, `changed_on_disk()`, `save()`, `validate()`, and `revert()`; merged placed-symbol read; title block; geometry and electrical-structure read; `PlacedSymbol.set_attribute` and custom `delete_attribute`; `EmbeddedSymbol.update_from_library`; project-scope ERC and SVG export.
+- **Supported:** `Project.schematic()`; `Schematic.files`, `root_files`, `file(path)`, `save()`, `validate()`, `revert()`; `SheetFile.load(path)`, `SheetFile.empty(path)`, `changed_on_disk()`, `save()`, `validate()`, and `revert()`; merged placed-symbol read; title block; geometry and electrical-structure read; pin positions (`SheetFile.placed_pins`) and the point query (`SheetFile.items_at`); `PlacedSymbol.set_attribute` and custom `delete_attribute`; `EmbeddedSymbol.update_from_library`; project-scope ERC and SVG export.
 - **Defined, explicit failure:** a differing Reference (reference annotation); flag names; mandatory-attribute deletion; power-symbol Value changes; document-only `SheetFile.erc()`; edits to formats other than `20260306`; inherited or structurally different library definitions in `update_from_library`.
 - **Deferred:** sheet instances, per-instance data, and sheet-symbol edits (#79); reference annotation and flag editing; geometry editing; SVG plot options.
 
@@ -243,11 +243,65 @@ for nc in root.no_connects:
     print(nc.x, nc.y)
 for sheet_symbol in root.sheet_symbols:
     print(sheet_symbol.name, sheet_symbol.filename, sheet_symbol.x, sheet_symbol.y)
+    for pin in sheet_symbol.pins:
+        print(pin.name, pin.shape, pin.x, pin.y)
+for bus in root.buses:
+    print(bus.points, bus.uuid)
+for entry in root.bus_entries:
+    print(entry.x, entry.y, entry.width, entry.height)
+for flag in root.directive_labels:
+    print(flag.text, flag.x, flag.y, flag.shape)
 ```
 
-Wires keep polyline points in file order. Each `SheetSymbol` exposes `Sheetname`,
-`Sheetfile`, and the box rectangle. Open child content through `Schematic.files`
-or `Schematic.file(path)`, not a second walker.
+Wires and buses keep polyline points in file order. Each `SheetSymbol` exposes `Sheetname`,
+`Sheetfile`, the box rectangle, and its sheet pins (`SheetPin`). A `BusEntry` runs from `(x, y)` to `(x + width, y + height)`.
+`directive_labels` holds net-class flags (KiCad reads `netclass_flag` and `directive_label` as one type).
+`PlacedSymbol.body_style` is the placed body style (De Morgan), 1 when the file has none.
+Open child content through `Schematic.files` or `Schematic.file(path)`, not a second walker.
+
+## Pin positions and the point query
+
+KiCad connects items by geometry. These two level-0 queries give the facts a client needs to reason about connections or to repair them. They read only; they change no byte and set no flag.
+
+```python
+u1 = root.symbol("U1")
+for pin in root.placed_pins(u1):
+    print(pin.number, pin.name, pin.electrical_type, pin.unit, pin.body_style)
+    print(pin.x, pin.y, pin.hidden, pin.alternate)
+    for hit in root.items_at(pin.x, pin.y):
+        print(hit.kind, hit.item, hit.owner)
+```
+
+`placed_pins(symbol)` returns a `PlacedPin` for each pin of the symbol's embedded definition, at its connection point in sheet millimetres.
+It applies the symbol's position, rotation, mirror, unit, and body style as KiCad does: `transform * pin + position`, with the library Y axis inverted (`SCH_PIN::GetPosition` and `SCH_SYMBOL::SetOrientation`, KiCad 10.0.1).
+A pin with unit 0 or body style 0 is common and is always present. Pins come in definition order.
+The embedded definition is the `lib_name` entry when the symbol has one, else the `lib_id` entry.
+A derived library symbol (`extends`) is flattened when KiCad places it, so its inherited pins are in the embedded copy and are returned.
+When the placed symbol selects an alternate for a pin, `name` and `electrical_type` are the alternate's, and `alternate` names it.
+
+`items_at(x, y)` returns a `PointHit` for every item that touches the point. `kind` is one of:
+`wire_end`, `wire_interior`, `bus_end`, `bus_interior`, `bus_entry` (either end), `junction`, `no_connect`, `label`, `global_label`, `hierarchical_label`, `directive_label`, `sheet_pin`, `symbol_pin`.
+`item` is the model item (`Wire`, `Bus`, `BusEntry`, `Junction`, `NoConnect`, `Label`, `GlobalLabel`, `HierarchicalLabel`, `DirectiveLabel`, `SheetPin`, or `PlacedPin`).
+`owner` is the `PlacedSymbol` of a symbol pin and the `SheetSymbol` of a sheet pin; it is `None` for other kinds.
+Hits come in the order of the kinds above, each in file order.
+
+The match is exact in KiCad's schematic unit, 100 nm (`SCH_IU_PER_MM = 1e4`).
+KiCad rounds each file coordinate to that unit (half away from zero) when it reads the file. The query rounds the point and every item coordinate the same way and compares integers. There is no other tolerance.
+`PlacedPin.x` and `y` are whole units, so `items_at(pin.x, pin.y)` finds the pin itself.
+
+The query reports geometry, not connectivity. KiCad 10 connects items at their connection points: wire and bus ends, pins, labels, junctions, no-connects, sheet pins, and bus-entry ends.
+A point on a wire interior connects only when a junction is there, or a label is there over two or more wires; a bus entry also connects to a bus interior (`CONNECTION_GRAPH::updateItemConnectivity`).
+So a `symbol_pin` beside a `wire_interior` with no `junction` is not connected in KiCad. KiCad's netlist stays the source of connectivity (`project.netlist()`).
+
+`SheetFile` does not know the hierarchy, so the unit is the placed symbol's `(unit N)`. Per-instance units in a sheet file used more than once are #79 work.
+
+Failures raise before any result:
+
+- A symbol that is not a current symbol of this sheet file (another model's, or a handle from before a `revert()`): `UnsupportedSchematicOperationError`.
+- An embedded definition that still has `extends`: `UnsupportedSchematicOperationError`. KiCad writes only flattened definitions and does not resolve a parent in the cache.
+- No embedded definition for the symbol, or a rotation other than 0, 90, 180, or 270: `InvalidSchematicError`. (KiCad shows a symbol with no definition as a `??` box with no pins; the package refuses instead of returning no pins.)
+
+`items_at` computes the pins of every placed symbol, so these errors can come from any symbol on the sheet.
 
 ## Electrical rule reports
 
@@ -364,6 +418,7 @@ A nonzero exit, no SVG output, or an omitted proved sheet raises `SchematicSvgEr
 ## Limits
 
 - No reference annotation, flag editing, mandatory-attribute deletion, geometry editing, or sheet-symbol editing.
+- Pin positions and the point query report geometry, not connectivity; they use the placed symbol's unit, not a per-instance unit (#79).
 - No instance model yet: `SheetFile.symbol(reference)` is per file (#79).
 - `update_from_library` supports structurally equal concrete definitions only.
 - No save checks connectivity, locks, or backups; those are client sequences.
@@ -385,7 +440,7 @@ A nonzero exit, no SVG output, or an omitted proved sheet raises `SchematicSvgEr
 ## Tests
 
 Donor gates from jBOM schematic/title-block tests and Subdivision placement fields: `tests/functional/test_schematic_placed_symbols.py`.
-Geometry: `test_schematic_geometry.py`. Edits: `test_schematic_editing.py` and `test_schematic_attribute_deletion.py` (jBOM alias normalization as client code).
+Geometry: `test_schematic_geometry.py`. Pin positions and the point query: `test_schematic_pin_geometry.py`. Edits: `test_schematic_editing.py` and `test_schematic_attribute_deletion.py` (jBOM alias normalization as client code).
 Level-0 model: `test_sheet_file_lifecycle.py` and `test_model_load.py`. Layer-1 save and failure reporting: `test_schematic_persistence.py`. Revert: `test_project_lifecycle.py`.
 Library updates: `test_schematic_restore.py`. ERC: `test_schematic_erc.py`. SVG: `test_schematic_svg_export.py`.
 Edit audit beside untyped areas (buses, bus aliases, tables, shapes, embedded files, net classes): `test_level0_edit_audit.py`; scopes and evidence in `docs/review/level0-edit-audit-2026-12-12.md`.
@@ -403,11 +458,13 @@ uv run python tests/verify_schematic_restore.py --kicad-cli /path/to/kicad-cli
 uv run python tests/verify_schematic_erc.py --kicad-cli /path/to/kicad-cli
 uv run python tests/verify_schematic_svg.py --kicad-cli /path/to/kicad-cli
 uv run python tests/verify_level0_edit_audit.py --kicad-cli /path/to/kicad-cli
+uv run python tests/verify_pin_geometry.py --kicad-cli /path/to/kicad-cli
 ```
 
 The editing gate checks that attribute edits leave `project.netlist()` equal, then saves.
 The restore gate checks exact source recovery and that the pin-type correction changes the exported pin types.
 The audit gate checks each level-0 edit (schematic, symbol library, footprint, board) on the untyped-areas fixtures: KiCad netlist before and after, KiCad loads the result, and KiCad's re-save is equal outside the edit's scope.
+The pin-geometry gate checks positions against KiCad's netlist. On the `pin-geometry` fixture (rotated, mirrored, multi-unit, De Morgan, derived, and alternate-pin symbols), each of the 42 visible pins has a wire to a label `P_<ref>_<pin>`, and KiCad must put the pin in that net. On the untyped-areas sheet, every pin that KiCad puts on a named net must touch another item at the computed position (hidden power inputs of non-power symbols connect by name and are skipped).
 
 ### KiCad canonical-token gate
 

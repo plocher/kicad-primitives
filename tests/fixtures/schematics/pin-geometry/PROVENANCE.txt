@@ -1,0 +1,36 @@
+Pin-geometry schematic fixture (#119, pin positions and the point query)
+
+Captured: 2026-12-13. KiCad 10.0.1 (kicad-cli 10.0.1). Format: schematic 20260306.
+
+Embedded definitions: stock KiCad 10.0.1 libraries (CC-BY-SA 4.0 with the
+KiCad library exception), copied verbatim from
+/Applications/KiCad/KiCad.app/Contents/SharedSupport/symbols:
+  74xx:74HC00  (extends 74LS00: 4 gates, De Morgan body style 2, power unit 5)
+  4xxx:4066    (extends 4016: 4 switches, power unit 5 with bodies _5_0 and _5_1)
+  Device:R
+  Connector:Conn_ARM_SWD_TagConnect_TC2030 (pin alternates)
+The two derived symbols are flattened as KiCad does when it places a derived
+symbol (KiCad's schematic cache holds no `extends`): the parent's bodies,
+renamed to the child, with the child's Value.
+
+Placements (written by hand; UUIDs are uuid5(NAMESPACE_URL, "kp119/<tag>")):
+U1 units 1-5 and U2 units 1-5 at rotations 0/90/180/270 with no mirror,
+mirror x, and mirror y; U1 units 2 and 4 use body style 2; R1-R4 in four
+rotation/mirror combinations; J1 rotated and mirrored, with alternate "TCK"
+selected on pin 4.
+
+Wiring: every visible pin (42) has a short wire from its computed position to
+a local label named P_<reference>_<pin>. The positions came from
+SheetFile.placed_pins; KiCad's netlist is the independent check.
+
+Save: `kicad-cli sch upgrade --force pin-geometry.kicad_sch`. KiCad wrote each
+orientation in its canonical form (for example rotation 180 with mirror y is
+saved as rotation 0 with mirror x: the same matrix). Its stray .kicad_prl is
+not kept.
+Result SHA-256:
+  pin-geometry.kicad_sch 3597b58742d31a019870303dab298200ee4c20bd68d5cffedb9d3991f806a737
+  pin-geometry.kicad_pro 73e1bc64a8c10899d2a588ff0738934e4a9a5acdb0bdf9beb89c4abef322455d
+
+Check: `kicad-cli sch export netlist` puts each of the 42 pins in the net
+/P_<reference>_<pin>, and reports pin 4 of J1 as output "TCK_4" (the
+alternate). tests/verify_pin_geometry.py repeats this check.
